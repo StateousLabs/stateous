@@ -524,7 +524,7 @@ class Engine:
         decision = self._decide(tx, row, event, payload, context)
         if isinstance(decision, _Refusal):
             tx.append(row.token, "event_dropped", event=event, reason=decision.reason)
-            if decision.fail or event in (ERROR, TIMEOUT, JOINED):
+            if event in (ERROR, TIMEOUT, JOINED) or (decision.fail and event not in OWN_EVENTS):
                 self._fail(tx, row, decision.reason)
             return
         tx.append(row.token, "event_replayed", event=event)

@@ -262,6 +262,28 @@ def test_a_held_holder_lost_that_no_longer_fits_is_dropped_and_the_token_does_no
     assert len(dropped) == 1
     assert dropped[0]["event"] == "holder_lost"
     assert dropped[0]["reason"] == "no transition for 'holder_lost' from 'parked'"
+    assert "task_cancelled" in kinds(engine, "T-1")  # `moved` cancelled the claimed task
+
+
+def test_a_held_holder_lost_that_two_overlapping_guards_match_is_dropped_not_failed() -> None:
+    doc = lost_document()
+    doc["transitions"] = [t for t in doc["transitions"] if t.get("on") != "holder_lost"]
+    doc["transitions"] += [
+        {"from": "work", "to": "work", "on": "holder_lost", "when": "count('holder_lost') >= 0"},
+        {"from": "work", "to": "parked", "on": "holder_lost", "when": "count('holder_lost') >= 1"},
+    ]  # a hand-made graph file: the compiler refuses guards that can both hold
+    engine = new_engine(doc)
+    engine.start("T-1", {})
+    assert engine.claim("h1", ["work"]) is not None
+    engine.pause("T-1")
+    assert engine.release_all("h1").released == ("T-1",)
+
+    token = engine.resume("T-1")
+
+    assert (token.status, token.state) == ("active", "work")
+    [dropped] = [e for e in engine.history("T-1") if e.kind == "event_dropped"]
+    assert dropped.data["event"] == "holder_lost"
+    assert "matched more than one guard" in dropped.data["reason"]
 
 
 def test_error_timeout_and_joined_still_fail_the_token_when_they_cannot_apply() -> None:
