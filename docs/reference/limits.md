@@ -38,7 +38,7 @@ The HTTP API refuses a request that is larger than these sizes.
 | A note | 500 characters |
 | A memory key | 128 characters |
 | A rendered lock key | 256 characters |
-| A limit key (`Limit.key`) | 256 characters |
+| A limit key (`Limit.key`) | 256 characters; one key must mean the same limit in every claim |
 | The states in one claim, and the tasks in one heartbeat | 1000 |
 | The tokens in one listing | 1000 |
 | The routines that one supervisor runs at once | 1000 |

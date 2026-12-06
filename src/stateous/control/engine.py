@@ -73,7 +73,12 @@ from stateous.control.graph import (
 )
 from stateous.control.scope import digest_of, public_id
 from stateous.control.store import Store, Transaction, tables
-from stateous.control.store.store import EVENT_CLAIM, has_labels
+from stateous.control.store.store import (
+    EVENT_CLAIM,
+    claim_state_name,
+    collector_name,
+    has_labels,
+)
 from stateous.control.views import LockState, ReleaseAll, TaskRef
 from stateous.model.durations import duration_problem, parse_duration
 from stateous.model.guards import GuardInput, evaluate
@@ -428,14 +433,14 @@ class Engine:
             )
             if not any(t.status == "lock_wait" for t in open_tasks):
                 tx.ready(
-                    _claim_name(member, member.state),
+                    claim_state_name(member, member.state),
                     member.labels,
                     token=member.token,
                     reserved_for=reserved_for,
                 )
             for collector in tx.open_tasks(member.token, kind="collect"):
                 if collector.status == "queued":
-                    tx.ready(_collector_name(member, collector), member.labels, token=member.token)
+                    tx.ready(collector_name(member, collector), member.labels, token=member.token)
             held.extend((event, member) for event in _held_events(entries))
         for event, member in sorted(held, key=_arrival):
             self._replay(tx, member, event)
@@ -712,7 +717,7 @@ class Engine:
         )
         task = tx.queue_collect_task(row.token, row.state, row.visit, event, payload)
         if row.status == "active":
-            tx.ready(_collector_name(row, task), row.labels, token=row.token)
+            tx.ready(collector_name(row, task), row.labels, token=row.token)
 
     # ── routing ─────────────────────────────────────────────────────────
 
@@ -1021,9 +1026,9 @@ class Engine:
                 task.id: TaskInfo(
                     token=public_id(token.token),
                     labels=dict(token.labels),
-                    state=_collector_name(token, task)
+                    state=collector_name(token, task)
                     if task.kind == "collect"
-                    else _claim_name(token, task.state),
+                    else claim_state_name(token, task.state),
                     holder=task.reserved_for if task.status == "reserved" else task.holder,
                 )
                 for task, token in rows
@@ -1316,7 +1321,7 @@ class Engine:
         if task.failures <= graph.state(task.state).retries:
             task.status, task.claimed_by = "queued", None
             tx.append(row.token, "task_retrying", task=task.id, attempt=task.attempt + 1)
-            tx.ready(_claim_name(row, task.state), row.labels, token=row.token)
+            tx.ready(claim_state_name(row, task.state), row.labels, token=row.token)
             # The next attempt runs the routine again, and it sets its own timers.
             # The state's timeout stays: it covers every attempt.
             for timer in tx.pending_timers(row.token):
@@ -1345,7 +1350,7 @@ class Engine:
             task.status, task.claimed_by = "queued", None
             tx.append(row.token, "task_retrying", task=task.id, attempt=task.attempt + 1)
             if row.status == "active":
-                tx.ready(_collector_name(row, task), row.labels, token=row.token)
+                tx.ready(collector_name(row, task), row.labels, token=row.token)
             return
         task.status = "failed"
         tx.append(row.token, "collect_failed", task=task.id, event=event)
@@ -1365,7 +1370,7 @@ class Engine:
             return TaskGrant(
                 task=task.id,
                 token=public_id(task.token),
-                state=_collector_name(row, task),
+                state=collector_name(row, task),
                 visit=task.visit,
                 attempt=task.attempt,
                 context=dict(row.context),
@@ -1380,7 +1385,7 @@ class Engine:
         # The routine gets the event's name only: a payload that the token keeps is in
         # the context, by `into=` (R1).
         entered_by = None if last is None else EventRecord(last.data["event"])
-        state = _claim_name(row, task.state)
+        state = claim_state_name(row, task.state)
         return TaskGrant(
             task=task.id,
             token=public_id(task.token),
@@ -1700,9 +1705,9 @@ class Engine:
                     task=task.id,
                     token=public_id(task.token),
                     state=(
-                        _collector_name(self._existing(tx, task.token), task)
+                        collector_name(self._existing(tx, task.token), task)
                         if task.kind == "collect"
-                        else _claim_name(self._existing(tx, task.token), task.state)
+                        else claim_state_name(self._existing(tx, task.token), task.state)
                     ),
                     status=cast("Literal['claimed', 'waiting', 'reserved']", task.status),
                     attempt=task.attempt,
@@ -1917,7 +1922,7 @@ class Engine:
         if holder is not None:
             self._reserve(tx, waiter, task, holder, check_released=True)
         elif waiter.status == "active":
-            tx.ready(_claim_name(waiter, task.state), waiter.labels, token=waiter.token)
+            tx.ready(claim_state_name(waiter, task.state), waiter.labels, token=waiter.token)
 
     def _grant_waiting(self) -> int:
         """The clock: grant each free lock that still has waiters (a grant that an error
@@ -2067,7 +2072,7 @@ class Engine:
             if spec.holds is not None and not self._acquire(tx, row, spec.holds, task):
                 pass  # it waits for the lock: the grant queues or reserves the task
             elif holder is None:  # no holder to keep it for: open to every holder
-                tx.ready(_claim_name(row, state), row.labels, token=row.token)
+                tx.ready(claim_state_name(row, state), row.labels, token=row.token)
             else:
                 self._reserve(tx, row, task, holder, check_released=True)
                 if (row.status, row.state, row.visit) != ("active", state, visit):
@@ -2103,7 +2108,9 @@ class Engine:
             self._fire_own(tx, row, HOLDER_LOST, {"holder": holder, "reason": "revoked"})
             return
         task.status, task.reserved_for = "reserved", holder
-        tx.ready(_claim_name(row, task.state), row.labels, token=row.token, reserved_for=holder)
+        tx.ready(
+            claim_state_name(row, task.state), row.labels, token=row.token, reserved_for=holder
+        )
 
     def _set_timer(
         self,
@@ -2345,17 +2352,6 @@ def check_labels(labels: Any) -> dict[str, str]:
 def _lock_scope(token: str) -> str:
     """The scope that a token's locks are kept in: its key's digest; empty with no scope."""
     return digest_of(token) or ""
-
-
-def _claim_name(row: tables.Token, state: str) -> str:
-    """`state` as a claim names it: `<workflow>/<state>` for a child token."""
-    return state if row.workflow is None else f"{row.workflow}/{state}"
-
-
-def _collector_name(row: tables.Token, task: tables.Task) -> str:
-    """The claim name of a collector task: `@event:<name>`, `<workflow>/@event:<name>` for
-    a child token."""
-    return _claim_name(row, f"{EVENT_CLAIM}{task.event}")
 
 
 def child_id(parent: str, state: str, visit: int, workflow: str) -> str:

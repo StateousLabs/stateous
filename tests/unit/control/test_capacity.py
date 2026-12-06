@@ -142,6 +142,31 @@ def test_held_counting_counts_reserved_tasks_and_a_reserved_task_of_the_holder_a
     assert engine.claim("h2", ["work"], limits=claimed) is None  # now it is claimed: counted
 
 
+def test_a_task_that_already_counts_is_never_blocked_even_over_max() -> None:
+    engine = new_engine(holders_document())
+    reviewing(engine, "T-1", "h1")
+    reviewing(engine, "T-2", "h1")  # two reservations for h1: count 2 under max 1
+    engine.start("T-3", {})
+    held = [Limit("held", 1, counting="held")]
+
+    first = engine.claim("h1", ["review"], limits=held)
+    assert first is not None and first.reserved is True
+    assert engine.claim("h1", ["work"], limits=held) is None  # a new task is still refused
+    second = engine.claim("h1", ["review"], limits=held)
+    assert second is not None and second.reserved is True
+
+
+def test_limits_of_one_key_agree_whatever_the_order_of_states() -> None:
+    engine = new_engine(two_states())
+    engine.start("T-1", {})
+
+    grant = engine.claim(
+        "h1", ["work"], limits=[Limit("k", 1, states=("a", "b")), Limit("k", 1, states=("b", "a"))]
+    )
+
+    assert grant is not None
+
+
 def test_held_counting_without_a_reservation_counts_waiting_tasks() -> None:
     engine = new_engine(two_states())
     started(engine, 2)
@@ -179,7 +204,7 @@ def test_a_lock_wait_task_adds_0() -> None:
     limit = [Limit("held", 1, counting="held")]
 
     assert engine.claim("h1", ["work"], limits=limit) is not None  # T-1; T-2 added 0
-    assert engine.claim("h2", ["work"], limits=limit) is None  # T-2 is not claimable anyway
+    assert history_kinds(engine, "T-2")[-1] == "lock_waiting"  # T-2 never claimed or held
 
 
 def test_per_holder_counts_only_the_claims_holder() -> None:

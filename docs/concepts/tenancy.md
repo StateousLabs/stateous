@@ -96,7 +96,8 @@ plane = ControlPlane(graph, database=url, authorize=own_device, holder_of=device
 | `counting` | `claimed` counts claimed tasks. `held` counts claimed, waiting and reserved tasks. Default `claimed`. |
 
 - Limits that share a key must have the same `labels`, `states`, `per_holder` and `counting`. Else the claim fails with `invalid_argument` (422), and changes nothing.
-- A task that already counts adds 0. For example, a task reserved for this holder under `held`. A task that waits for a lock adds 0.
+- A task that already counts is never held back by that limit, and adds 0. For example, a task reserved for this holder under `held`. This holds even when reservations pushed the count over `max`. A task that waits for a lock adds 0.
+- A key must mean the same limit in every claim's `capacity` function. Else the lock names differ, the counts overlap, and claims can race past `max`.
 - When a limit holds back every task, the claim answers as if nothing were queued: 204, or it keeps waiting with `wait`. History records nothing. A claim tries the next task in claim order.
 - A count never spans planes. It is kept for each plane namespace.
 - `count_claimed` stays a soft count, for reads.

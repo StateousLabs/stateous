@@ -1288,8 +1288,7 @@ class Transaction:
             task, row = found
             name = claim_name(row, task)
             if any(
-                self.count_limit(limit, holder) + (0 if counted(limit, task, holder) else 1)
-                > limit.max
+                not counted(limit, task, holder) and self.count_limit(limit, holder) + 1 > limit.max
                 for limit in limits
                 if limit.matches(name, row.labels)
             ):
@@ -1348,12 +1347,11 @@ class Transaction:
             if limit.per_holder:
                 reserved = and_(reserved, task.reserved_for == holder)
             counts = or_(counts, reserved)
-        mine = counts
         query = (
             select(func.count())
             .select_from(tables.Task)
             .join(tables.Token, tables.Token.token == tables.Task.token)
-            .where(mine, *with_labels(dict(limit.labels)))
+            .where(counts, *with_labels(dict(limit.labels)))
         )
         if limit.states is not None:
             names = list(limit.states)
@@ -1942,16 +1940,28 @@ def _by_workflow(
     return or_(*found) if found else false()
 
 
+def claim_state_name(row: tables.Token, state: str) -> str:
+    """`state` as a claim names it: `<workflow>/<state>` for a child token."""
+    return state if row.workflow is None else f"{row.workflow}/{state}"
+
+
+def collector_name(row: tables.Token, task: tables.Task) -> str:
+    """The name that a claim gives a collector task: `@event:<name>`, with the workflow."""
+    return claim_state_name(row, f"{EVENT_CLAIM}{task.event}")
+
+
 def claim_name(row: tables.Token, task: tables.Task) -> str:
-    """The name that a claim gives the task: its state (`<workflow>/<state>` for a child
-    token), or `@event:<name>` for a collector task."""
-    name = task.state if task.kind == "state" else f"{EVENT_CLAIM}{task.event}"
-    return f"{row.workflow}/{name}" if row.workflow else name
+    """The name that a claim gives the task: its state, or `@event:<name>` for a
+    collector task (`<workflow>/` first for a child token)."""
+    if task.kind == "state":
+        return claim_state_name(row, task.state)
+    return collector_name(row, task)
 
 
 def counted(limit: Limit, task: tables.Task, holder: str) -> bool:
     """Whether `task` already counts for `limit`: a task reserved for `holder` under
-    `held` counting. Taking it adds 0."""
+    `held` counting. A limit never holds it back, even when the count is over `max`:
+    reservations made outside a claim can push it there."""
     return limit.counting == "held" and task.status == "reserved" and task.reserved_for == holder
 
 

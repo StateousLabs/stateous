@@ -49,7 +49,7 @@ class Limit:
         """What limits of one key must share."""
         return (
             tuple(sorted(self.labels.items())),
-            self.states,
+            None if self.states is None else tuple(sorted(self.states)),
             self.per_holder,
             self.counting,
         )
