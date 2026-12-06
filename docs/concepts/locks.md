@@ -52,7 +52,7 @@ conflict = flow.state("conflict", holds=lane)
 
 **A waiting task.** A `lock_wait` task has no holder. No supervisor can claim it. It counts for no holder, and it gives no presence. `release_holder` and `release_all` do not reach it. Timeouts count from entering the state, waiting included. A run limit counts from the claim, so waiting does not count.
 
-**Read a lock.** `plane.lock(name, key)` returns a `LockState`: `name`, `key`, `holder_token` and `queue`. `holder_token` is `None` when nobody holds it. `queue` lists the waiting tokens, the first in line first. An unknown lock name is `invalid_argument`. Over HTTP it is `GET /locks/{name}?key=...`, and `Client.lock(name, key)` calls it.
+**Read a lock.** `plane.lock(name, key)` returns a `LockState`: `name`, `key`, `holder_token` and `queue`. `holder_token` is `None` when nobody holds it. `queue` lists the waiting tokens, the first in line first. An unknown lock name is `invalid_argument`. Locks are kept for each scope, so `scope=ALL_SCOPES` is refused with `invalid_argument`. Over HTTP it is `GET /locks/{name}?key=...`, and `Client.lock(name, key)` calls it.
 
 A token shows its locks in `locks`: a list of `{name, key, position}`. Position 0 means that it holds the lock.
 

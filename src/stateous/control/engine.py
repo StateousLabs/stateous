@@ -1771,10 +1771,17 @@ class Engine:
         its next waiter. A grant that fails is logged, never raised: the releasing call
         committed, so it must not run again. The clock grants the lock later."""
         for scope, name, key in freed:
-            try:
-                self._grant_lock(scope, name, key)
-            except Exception:  # any error: the call already committed (pre-flight M25)
-                log.exception("granting lock %r failed; the clock grants it", name)
+            self._grant_quietly(scope, name, key)
+
+    def _grant_quietly(self, scope: str, name: str, key: str) -> bool:
+        """`_grant_lock`, but an error is logged, never raised: after a releasing commit
+        the call must not run again, and in the clock one key must not stop the others.
+        The clock tries the lock again at its next tick."""
+        try:
+            return self._grant_lock(scope, name, key)
+        except Exception:  # any error: the call already committed (pre-flight M25)
+            log.exception("granting lock %r failed; the clock grants it", name)
+            return False
 
     def _grant_lock(self, scope: str, name: str, key: str) -> bool:
         """Give a free lock to the first token in its queue. True when it granted. Each
@@ -1818,10 +1825,11 @@ class Engine:
 
     def _grant_waiting(self) -> int:
         """The clock: grant each free lock that still has waiters (a grant that an error
-        or a crash stopped)."""
+        or a crash stopped). A key whose grant fails is logged and skipped, so it never
+        starves the keys after it."""
         with self._transaction() as tx:
             keys = tx.free_locks_with_waiters()
-        return sum(self._grant_lock(scope, name, key) for scope, name, key in keys)
+        return sum(self._grant_quietly(scope, name, key) for scope, name, key in keys)
 
     # ── entering, leaving, ending ───────────────────────────────────────
 

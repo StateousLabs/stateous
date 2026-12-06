@@ -696,7 +696,11 @@ class Transaction:
     A lock of a workflow (`flow.lock`) has a lock of its own for each key
     (`lock_key_lock`): its row and its queue change only under it. A transaction takes
     a lock-key lock only after its one family lock, and a move that releases one key
-    and takes another takes both first, in sorted order of `(name, key)`. A release
+    and takes another takes both first, in sorted order of `(name, key)`. The keys are
+    sorted for one token's move only: a cascade in one family transaction (children that
+    end, a parent that moves on) can take them out of order. Postgres then stops one of
+    two such transactions as a deadlock, the call runs once more, and the clock grants
+    whatever is left over. A release
     never grants the lock to a waiter of another family in the same transaction: the
     engine grants it in a transaction of its own, after the commit, which takes the
     waiter's family lock first and the lock-key lock after it. So no transaction ever
@@ -1383,14 +1387,6 @@ class Transaction:
             .limit(1)
             .execution_options(populate_existing=True)
         )
-
-    def queue_position(self, token: str) -> int | None:
-        """The token's place in the queue it waits in (1: first in line); None when it
-        waits for no lock."""
-        row = self._session.scalar(
-            select(tables.LockWait).where(tables.LockWait.token == token).limit(1)
-        )
-        return None if row is None else self._position(row)
 
     def token_locks(self, tokens: Collection[str]) -> dict[str, list[dict[str, Any]]]:
         """For each token in `tokens` that holds or waits for a lock: `{name, key,

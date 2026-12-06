@@ -222,6 +222,41 @@ def test_a_free_lock_with_waiters_is_not_taken_by_a_newcomer(
     assert lane(engine).holder_token == "T-2"
 
 
+def test_a_grant_that_fails_on_one_key_does_not_stop_the_clock_granting_another(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = new_engine()
+    started(engine, "A-1", "A-2", repo="a")
+    started(engine, "B-1", "B-2", repo="b")
+    grant = engine._grant_lock  # pyright: ignore[reportPrivateUsage]
+
+    def no_grant(*_: Any) -> bool:
+        return False  # the grants are left to the clock
+
+    monkeypatch.setattr(engine, "_grant_lock", no_grant)
+    engine.fire("A-1", "abandon", None)
+    engine.fire("B-1", "abandon", None)
+
+    def broken_on_a(scope: str, name: str, key: str) -> bool:
+        if key == "s1:a":
+            raise RuntimeError("a bug on key a")
+        return grant(scope, name, key)
+
+    monkeypatch.setattr(engine, "_grant_lock", broken_on_a)
+    with caplog.at_level(logging.ERROR):
+        engine.tick()
+        engine.tick()
+
+    assert lane(engine, "s1:b").holder_token == "B-2"
+    assert lane(engine, "s1:a") == LockState(
+        name="lane", key="s1:a", holder_token=None, queue=["A-2"]
+    )
+    assert "granting lock 'lane' failed" in caplog.text
+    monkeypatch.undo()
+    engine.tick()
+    assert lane(engine, "s1:a").holder_token == "A-2"
+
+
 def test_a_key_change_while_held_is_refused_invalid_context() -> None:
     engine = new_engine()
     started(engine, "T-1")
@@ -400,19 +435,27 @@ def test_a_lock_wait_task_is_not_counted_as_held() -> None:
 
 def test_a_paused_token_keeps_its_lock() -> None:
     clock = Clock()
-    engine = new_engine(clock=clock)
+    doc = document()
+    doc["states"]["merging"]["timeout"] = "24h"
+    engine = new_engine(doc, clock=clock)
     started(engine, "T-1", "T-2")
 
     engine.pause("T-1")
     engine.tick()
-    clock.advance(hours=48)
+    clock.advance(hours=48)  # past the timeout: a paused token's timer stands still
     engine.tick()
 
-    assert lane(engine) == LockState(name="lane", key="s1:r", holder_token="T-1", queue=["T-2"])
+    # T-1 keeps the lock. T-2's timeout counts its wait: it failed, and left the queue.
+    assert lane(engine) == LockState(name="lane", key="s1:r", holder_token="T-1", queue=[])
+    assert engine.get("T-2").status == "failed"
     assert locks(engine, "T-1") == [{"name": "lane", "key": "s1:r", "position": 0}]
     engine.resume("T-1")
+    engine.tick()
+    assert engine.get("T-1").state == "merging"
+    assert engine.get("T-1").status == "active"
+    started(engine, "T-3")
     engine.fire("T-1", "abandon", None)
-    assert lane(engine).holder_token == "T-2"
+    assert lane(engine).holder_token == "T-3"
 
 
 def test_a_grant_to_a_paused_waiter_queues_its_task_for_the_resume() -> None:

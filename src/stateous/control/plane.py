@@ -702,8 +702,9 @@ class ControlPlane:
 
     def tick(self) -> int:
         """One step of the clock: renew the hold, then end expired leases and fire due
-        timers, then tell the tokens of quiet and returning holders (presence). Returns
-        how many leases ended and timers fired: presence events are not counted. Raises
+        timers, then tell the tokens of quiet and returning holders (presence), then
+        grant each free lock that has waiters. Returns how many leases ended and timers
+        fired: presence events and lock grants are not counted. Raises
         `HoldLost` when another control plane took the database."""
         if not self._store.keep_serving():
             self._lost = True

@@ -546,7 +546,7 @@ Event-initiated: a token moves into a state with `holds=`, in [Start a token](#s
 
 1. Before the move, render the key of the target state's lock from the token's labels and context. A missing label or field, or a key over 256 characters, refuses the event with `invalid_context`.
 2. If the token holds the same lock now with another key, refuse the event with `invalid_context`. Nothing changes.
-3. On Postgres, take the lock of each key involved, after the token's family lock, in sorted order.
+3. On Postgres, take the lock of each key involved, after the token's family lock, in sorted order. The keys are sorted for one token's move. A cascade in one family transaction can take them out of order. Postgres then stops one transaction, the call runs once more, and the tick grants anything left over.
 4. Leave any queue that the token waits in. Release each lock that the target state does not hold, for the same key: delete its row, and record `lock_released`.
 5. Enter the state and queue its task. If the token holds the key already, keep it. If nobody holds the key and nobody waits, take it: record `lock_acquired`.
 6. Else make the task `lock_wait`, add the token at the end of the key's queue, and record `lock_waiting`. No supervisor is told.
