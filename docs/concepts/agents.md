@@ -78,6 +78,10 @@ PHD needs a stack and credentials for each run. `phd.Stack.load("stacks/dev")` l
 - `result.error.kind` is one of `phd.ERROR_KINDS`. Use the kind, not the message.
 - `Spec.cwd` must be a folder that exists. If it does not exist, PHD refuses the spec (`CwdNotFound`).
 
+### Holders of agent routines
+
+An agent routine runs in a supervisor, so its task is held by that supervisor's name. To hold it under another name, for example one for each user, give the control plane a `holder_of`. See [Holders](holders.md).
+
 ### Sessions, crashes and retries
 
 The routine keeps the session id in `ctx.memory`, as soon as the harness reports it. The memory is saved at once, so a crash keeps it. The next attempt gives the session id to `run(...)`, and the agent continues its session.

@@ -83,6 +83,16 @@ Start one supervisor for each folder. The folders can be on different computers,
 
 For example, `coding` runs on a computer with an agent's login, and `testing` runs on a build server. Each computer has a folder with one routine.
 
+## Know a supervisor's holder
+
+A supervisor holds each task that it claims, under its holder. Its holder is its name, unless the control plane has a `holder_of`.
+
+- Only the holder can report, note or write memory for the task. A second supervisor with the same name is the same holder.
+- With `holder_of=fn`, the control plane calls `fn(caller, supervisor)` for each call. It returns a holder id of up to 128 characters from `[A-Za-z0-9._:-]`.
+- To give supervisors a port with no other routes, use `create_app(plane, routes="tasks")`.
+
+See [Holders](../concepts/holders.md).
+
 ## Run a supervisor in the control plane's process
 
 For development, `serve` can also run the supervisor of a folder, in the same process:

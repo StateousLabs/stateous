@@ -10,6 +10,7 @@ The `token` commands and the `Client` use this API. A supervisor uses the `/task
 - A body is a JSON object. An empty body is the same as `{}`. A body can be at most 1 MiB, and it can nest at most 64 levels.
 - An answer is JSON, except a `204` answer, which has no body.
 - `stateous serve` has no authentication. A caller that reaches its port can call every route. In your own service, `create_app(plane, caller=fn)` gives each call a caller, and your authorizer decides. See [Tenancy](../concepts/tenancy.md).
+- `create_app(plane, routes="tasks")` serves only `POST /tasks/claim`, `POST /tasks/heartbeat`, the report, note and memory routes, and `GET /health`. Every other route answers 404 `not_found`. See [Holders](../concepts/holders.md).
 - A time is ISO 8601, in UTC, with `Z`, for example `2026-10-07T05:43:39Z`.
 
 In the paths, `{id}` is a token's id or a task's id. A task's id is a whole number.
@@ -26,7 +27,9 @@ Many routes answer with a token, in this form:
   "visit": 1,
   "context": {"repo": "acme/api"},
   "entered_at": "2026-10-07T05:43:39Z",
-  "parent": "PLAN-1"
+  "parent": "PLAN-1",
+  "holder": "box-1",
+  "locks": []
 }
 ```
 
@@ -39,6 +42,8 @@ Many routes answer with a token, in this form:
 | `context` | The token's context. |
 | `entered_at` | When the token entered this state. |
 | `parent` | Only on a child token: the token whose parallel state started it. |
+| `holder` | Who holds the token's task now, while it is claimed or waiting. `null` at other times. See [Holders](../concepts/holders.md). |
+| `locks` | The locks that the token holds or waits for, as `{name, key, position}`. `[]` for none. |
 
 ## Tokens
 

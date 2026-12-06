@@ -185,12 +185,13 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 **Steps**
 
 1. The supervisor makes a request id, and sends `POST /tasks/claim` with its name, its states, the id and `wait`.
-2. If the id repeats the supervisor's last claim, and the supervisor still holds that attempt, the control plane gives the same task again. It renews the lease.
-3. Else it looks at the 20 oldest queued tasks of these states whose tokens are active. On Postgres, it skips a task whose token is locked by a different request.
-4. It marks the task `claimed`, adds 1 to its attempt, and sets a lease of 2 minutes.
-5. It keeps the request id and the task in the table `claims`.
-6. It answers the grant: the task, with the token's context and the routine's memory.
-7. The supervisor runs the routine of the state. After a lost answer, it sends the claim again with the same id.
+2. The control plane works out the holder of the call: the supervisor name, or what `holder_of` returns. A bad holder id is refused before anything changes.
+3. If the id repeats the supervisor's last claim, and its holder still holds that attempt, the control plane gives the same task again. It renews the lease.
+4. Else it looks at the 20 oldest queued tasks of these states whose tokens are active. On Postgres, it skips a task whose token is locked by a different request.
+5. It marks the task `claimed`, and records its holder and the time. It adds 1 to its attempt, and sets a lease of 2 minutes.
+6. It keeps the request id and the task in the table `claims`.
+7. It answers the grant: the task, with the token's context and the routine's memory.
+8. The supervisor runs the routine of the state. After a lost answer, it sends the claim again with the same id.
 
 **Actors**
 
@@ -202,7 +203,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 
 | On | Emitted |
 |---|---|
-| a task | Ledger: `task_claimed` (`task`, `supervisor`, `attempt`). HTTP 200 with the grant. Log: `task 2: testing of TICKET-1, attempt 1`. |
+| a task | Ledger: `task_claimed` (`task`, `supervisor`, `holder`, `attempt`). HTTP 200 with the grant. Log: `task 2: testing of TICKET-1, attempt 1`. |
 | no task | The control plane waits up to `wait` seconds for a ready task, then claims again. HTTP 204 if there is still none. The supervisor claims again. |
 | the same request again | HTTP 200 with the same grant. No new ledger entry. |
 | a bad body | HTTP 422, `invalid_argument` or `invalid_body`, for example for a supervisor name of more than 256 characters. Log: `the control plane refused a claim: ...`. |
@@ -213,7 +214,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 | | Fields |
 |---|---|
 | In | `supervisor`, `states` (a child's state is `<workflow>/<state>`), `request`. |
-| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`). `tasks`: `status`, `attempt`, `claimed_by`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. |
+| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`). `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. |
 
 ## Heartbeat
 
@@ -224,7 +225,7 @@ Scheduled. Every 30 seconds, while the supervisor has running routines.
 **Steps**
 
 1. The supervisor sends `POST /tasks/heartbeat` with its name and the ids of its running tasks.
-2. The control plane moves the lease of each task that the supervisor still holds to 2 minutes from now.
+2. The control plane works out the holder of the call. It moves the lease of each task that this holder still holds to 2 minutes from now.
 3. It answers the other tasks as lost: the token left the state, the token was cancelled, or the lease ended.
 4. The supervisor cancels the `async def` routine of each lost task, and drops its messages from the outbox. It ignores the result of a `def` routine.
 
@@ -262,7 +263,7 @@ Event-initiated: a routine returned or raised. Also actor-initiated: someone rep
 1. While the routine runs, each note and memory write goes to the outbox, then to the control plane, in order.
 2. The supervisor turns the result into an outcome: an event, `waiting` for `None`, or `failed` for an exception or a bad result.
 3. It waits until the notes and memory writes are sent. Then it writes the report to the outbox, and sends it with the attempt of its grant.
-4. The control plane checks that the task is still worked on, by the supervisor that the report names, on this attempt.
+4. The control plane checks that the task is still worked on, by the holder of the call, on this attempt.
 5. `failed`: it counts a failed attempt. It queues the task again while retries are left. Else the token gets the event `error`, or fails.
 6. `waiting`: it saves the context changes and the timers, and the task waits.
 7. An event: it checks the event and the payload, and chooses the transition with the changed context. A paused token holds the event.
@@ -287,7 +288,7 @@ Event-initiated: a routine returned or raised. Also actor-initiated: someone rep
 | a memory write | Ledger: `memory_set` or `memory_deleted` (`state`, `memory_key`). Never the value. HTTP 204. |
 | an event that the state cannot emit, or that no guard takes | Ledger: `event_rejected`. HTTP 409, `event_not_allowed`. The supervisor reports a failure: `the control plane refused the report: ...`. |
 | an attempt that is over | HTTP 409, `attempt_over`. Log: `task 2 of TICKET-1: the control plane refused the report: ...`. The supervisor drops it. |
-| a task that this supervisor does not hold now | HTTP 409, `task_not_held`, for example after the lease ended and the task was queued again. The supervisor sends a heartbeat to check, then drops the report. |
+| a task that this holder does not hold now | HTTP 409, `task_not_held`, for example after the lease ended and the task was queued again. The supervisor sends a heartbeat to check, then drops the report. |
 | no such task | HTTP 404, `task_not_found`. The supervisor drops the report. |
 | a report, note or memory write without `supervisor` | HTTP 422, `invalid_body`. Nothing changes. |
 | a bad context change | HTTP 422, `invalid_context`. The supervisor reports a failure. |

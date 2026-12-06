@@ -13,7 +13,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import UTC, datetime
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from sqlalchemy.exc import OperationalError
 from starlette.applications import Starlette
@@ -157,12 +157,16 @@ def create_app(
     *,
     waiting: WaitingClaims | None = None,
     caller: Callable[[Request], object] | None = None,
+    routes: Literal["all", "tasks"] = "all",
 ) -> Starlette:
     """The API over one control plane. It has no clock: `stateous serve` runs the clock.
     `waiting` holds the claims that wait for a task; `serve` closes it when it stops,
     so they answer at once. `caller(request)` gives the caller of each request to the
     control plane's authorizer, for example a user id from a header that a gateway
-    checked; it needs a `ControlPlane`."""
+    checked; it needs a `ControlPlane`. `routes="tasks"` serves only the routes of a
+    supervisor: claim, heartbeat, report, note, memory and health."""
+    if routes not in ("all", "tasks"):
+        raise ValueError(f"routes is 'all' or 'tasks', not {routes!r}")
     engine = served
     on = _Callers(served, caller).of
     document = engine.document
@@ -308,7 +312,15 @@ def create_app(
         )
         return Response(status_code=204)
 
-    routes = [
+    task_routes = [
+        Route("/health", health_check, methods=["GET"]),
+        Route("/tasks/claim", claim, methods=["POST"]),
+        Route("/tasks/heartbeat", heartbeat, methods=["POST"]),
+        Route("/tasks/{task:int}/report", report, methods=["POST"]),
+        Route("/tasks/{task:int}/note", note, methods=["POST"]),
+        Route("/tasks/{task:int}/memory", memory, methods=["PUT"]),
+    ]
+    all_routes = [
         Route("/tokens", start, methods=["POST"]),
         Route("/tokens", list_tokens, methods=["GET"]),
         Route("/tokens/{token}", get_token, methods=["GET"]),
@@ -319,15 +331,10 @@ def create_app(
         Route("/tokens/{token}/cancel", steer("cancel"), methods=["POST"]),
         Route("/tokens/{token}/purge", purge, methods=["POST"]),
         Route("/workflow", workflow, methods=["GET"]),
-        Route("/health", health_check, methods=["GET"]),
-        Route("/tasks/claim", claim, methods=["POST"]),
-        Route("/tasks/heartbeat", heartbeat, methods=["POST"]),
-        Route("/tasks/{task:int}/report", report, methods=["POST"]),
-        Route("/tasks/{task:int}/note", note, methods=["POST"]),
-        Route("/tasks/{task:int}/memory", memory, methods=["PUT"]),
+        *task_routes,
     ]
     return Starlette(
-        routes=routes,
+        routes=task_routes if routes == "tasks" else all_routes,
         middleware=[
             Middleware(NotServing, served=engine),
             Middleware(BodyLimit, limit=MAX_BODY),
@@ -373,6 +380,8 @@ def token_json(token: Token) -> dict[str, Any]:
         out["parent"] = token.parent
     if token.labels:
         out["labels"] = token.labels
+    out["holder"] = token.holder
+    out["locks"] = token.locks
     return out
 
 

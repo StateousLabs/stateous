@@ -14,6 +14,7 @@ from stateous.control.api import MAX_BODY, MAX_DEPTH
 from stateous.control.engine import (
     DEFAULT_LEASE,
     KEY_LENGTH,
+    MAX_HOLDER,
     MAX_LABEL_VALUE,
     MAX_LABELS,
     MEMORY_KEY_LENGTH,
@@ -126,6 +127,8 @@ SAID: dict[str, list[str]] = {
         f"| The label keys of a scope | {MAX_SCOPE_KEYS} |",
         f"| A supervisor's name | {SUPERVISOR_LENGTH} characters in a claim; "
         f"{NAME_IN_YAML} characters in `stateous.yaml` |",
+        f"| A holder id from `holder_of` | {MAX_HOLDER} characters of `[A-Za-z0-9._:-]`; "
+        f"with no `holder_of`, the holder is the supervisor name, {SUPERVISOR_LENGTH} characters |",
         f"| A note | {NOTE_LENGTH} characters |",
         f"| A memory key | {MEMORY_KEY_LENGTH} characters |",
         f"| The routines that one supervisor runs at once | {MAX_TASKS} |",

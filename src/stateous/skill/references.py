@@ -23,6 +23,7 @@ PAGES: tuple[str, ...] = (
     "concepts/data.md",
     "concepts/two-sides.md",
     "concepts/tasks-and-routines.md",
+    "concepts/holders.md",
     "concepts/guards.md",
     "concepts/timers.md",
     "concepts/context-notes-memory.md",

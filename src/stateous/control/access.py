@@ -19,3 +19,7 @@ a read."""
 
 Authorize = Callable[[object, Action, Mapping[str, str]], bool]
 """The developer's function: `authorize(caller, action, labels)`. True allows."""
+
+HolderOf = Callable[[object, str], str]
+"""The developer's function: `holder_of(caller, supervisor)` returns the holder of the
+call: 1 to 128 characters from `[A-Za-z0-9._:-]`."""

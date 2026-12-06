@@ -83,6 +83,9 @@ KEY_LENGTH = 256
 NOTE_LENGTH = 500
 MEMORY_KEY_LENGTH = 128
 SUPERVISOR_LENGTH = 256
+HOLDER_PATTERN = r"[A-Za-z0-9._:-]{1,128}"
+"""A holder id that an app's `holder_of` returns: 1 to 128 letters, digits, `.`, `_`, `:` or `-`."""
+MAX_HOLDER = 128
 REQUEST_PATTERN = r"[A-Za-z0-9._-]{1,64}"
 """A claim's request id: 1 to 64 letters, digits, `.`, `_` or `-`."""
 MOST_TOKENS = 1000
@@ -131,6 +134,10 @@ class Token:
     """The token whose parallel state started this one; None for a top token."""
     labels: dict[str, str] = field(default_factory=dict[str, str])
     """The token's labels: fixed at start; a child token has its parent's."""
+    holder: str | None = None
+    """Who holds the token's task now (claimed or waiting); None when no one does."""
+    locks: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    """The locks the token holds or waits for: `{name, key, position}`."""
 
 
 @dataclass(frozen=True)
@@ -250,7 +257,7 @@ class Engine:
     ) -> Token:
         with self._transaction() as tx:
             if start_key is not None and (made := tx.start_key_token(*start_key)) is not None:
-                return _token(self._existing(tx, made))
+                return _shown(tx, self._existing(tx, made))
             row = tx.token(token)
             if start_key is not None:
                 tx.add_start_key(*start_key, token)
@@ -261,12 +268,12 @@ class Engine:
                         "without regard to case"
                     )
                 row = self._create(tx, token, context, self.graph, labels=labels)
-            return _token(row)
+            return _shown(tx, row)
 
     @_retried
     def get(self, token: str) -> Token:
         with self._transaction() as tx:
-            return _token(self._existing(tx, token))
+            return _shown(tx, self._existing(tx, token))
 
     @_retried
     def tokens(
@@ -286,7 +293,8 @@ class Engine:
         key = None if after is None else (after.entered_at, after.token)
         with self._transaction() as tx:
             found = tx.find_tokens(status, limit, parent=parent, labels=wanted, after=key)
-            return [_token(row) for row in found]
+            held = tx.current_holders([row.token for row in found])
+            return [_token(row, held.get(row.token)) for row in found]
 
     @_retried
     def history(self, token: str) -> list[HistoryEntry]:
@@ -310,7 +318,7 @@ class Engine:
                     "only an active token can be paused"
                 )
             self._pause(tx, row)
-            return _token(row)
+            return _shown(tx, row)
 
     def _pause(self, tx: Transaction, row: tables.Token) -> None:
         row.status = "paused"
@@ -334,7 +342,7 @@ class Engine:
                     "only a paused token can be resumed"
                 )
             self._resume(tx, row)
-            return _token(row)
+            return _shown(tx, row)
 
     def _resume(self, tx: Transaction, row: tables.Token) -> None:
         """Resume the token and each paused token below it. Then apply what they all
@@ -400,7 +408,7 @@ class Engine:
                     "can be cancelled"
                 )
             self._cancel(tx, row)
-            return _token(row)
+            return _shown(tx, row)
 
     def _cancel(self, tx: Transaction, row: tables.Token, **data: Any) -> None:
         """End a live token as cancelled. A paused token drops what it held. All that
@@ -533,7 +541,7 @@ class Engine:
     ) -> Fired | Exception:
         graph = self._graph(row)
         if key is not None and tx.find_key(row.token, key) is not None:
-            return Fired(_token(row), duplicate=True)
+            return Fired(_shown(tx, row), duplicate=True)
         if row.status in ENDED:
             reason = f"token {public_id(row.token)!r} is {row.status}; it takes no events"
             return self._reject(tx, row, event, reason, TokenNotActive)
@@ -547,7 +555,7 @@ class Engine:
             raise InvalidPayload(f"{event}: " + "; ".join(errors))
         if (refusal := self._route(tx, row, event, payload, key=key)) is not None:
             return self._reject(tx, row, event, refusal, EventNotAllowed)
-        return Fired(_token(row))
+        return Fired(_shown(tx, row))
 
     # ── routing ─────────────────────────────────────────────────────────
 
@@ -702,11 +710,13 @@ class Engine:
         supervisor: str,
         states: Collection[str],
         *,
+        holder: str | None = None,
         request: str | None = None,
         labels: Mapping[str, str] | None = None,
     ) -> TaskGrant | None:
         """The oldest queued task of `states` whose token is active, now claimed by
-        `supervisor` with a lease; None if there is none.
+        `supervisor` with a lease; None if there is none. `holder` is who holds the
+        task from now on; None means the supervisor name.
 
         With `request`: the control plane keeps this id, and what the claim got, as
         the supervisor's last claim. A repeat of that claim (the same id) gets the
@@ -714,6 +724,7 @@ class Engine:
         the lease is renewed, and no new task is claimed. So a claim whose answer
         was lost loses no task. Else the repeat is a new claim."""
         _check_supervisor(supervisor)
+        claimer = _holder(holder, supervisor)
         wanted = check_labels(labels)
         if request is not None:
             _check_request(request)
@@ -722,11 +733,11 @@ class Engine:
         with self._transaction() as tx:
             if request is not None:
                 try:
-                    if grant := self._repeat(tx, supervisor, request, wanted):
+                    if grant := self._repeat(tx, supervisor, claimer, request, wanted):
                         return grant
                 except _OtherLabels:
                     return None  # the request id is a claim of other labels: change nothing
-            task = tx.claim_task(supervisor, states, wanted) if states else None
+            task = tx.claim_task(supervisor, claimer, states, wanted) if states else None
             if request is not None:
                 tx.remember_claim(supervisor, request, task)
             if task is None:
@@ -734,12 +745,17 @@ class Engine:
             task.lease_until = tx.now + self.lease
             tx.append(
                 task.token, "task_claimed",
-                task=task.id, supervisor=supervisor, attempt=task.attempt,
+                task=task.id, supervisor=supervisor, holder=claimer, attempt=task.attempt,
             )  # fmt: skip
             return self._grant(tx, task)
 
     def _repeat(
-        self, tx: Transaction, supervisor: str, request: str, wanted: dict[str, str]
+        self,
+        tx: Transaction,
+        supervisor: str,
+        holder: str,
+        request: str,
+        wanted: dict[str, str],
     ) -> TaskGrant | None:
         """The grant of the supervisor's last claim, again, if `request` repeats it, the
         supervisor still holds that attempt of the task with a lease that has not
@@ -752,7 +768,7 @@ class Engine:
         if (
             task is None
             or task.status != "claimed"
-            or task.claimed_by != supervisor
+            or task.holder != holder
             or task.attempt != last.attempt
             or (task.lease_until is not None and task.lease_until < tx.now)
         ):
@@ -820,20 +836,23 @@ class Engine:
         waiting = outcome.kind == "waiting"
         with self._transaction() as tx:
             held = self._worked_task(
-                tx, task, holder or supervisor, waiting=waiting, attempt=attempt
+                tx, task, _holder(holder, supervisor), waiting=waiting, attempt=attempt
             )
             row = self._existing(tx, held.token)
             result = self._report(tx, row, held, outcome)
         return _settled(result)
 
     @_retried
-    def heartbeat(self, supervisor: str, tasks: Collection[int]) -> list[int]:
-        """Renew the leases of the tasks that `supervisor` still holds. Returns the
+    def heartbeat(
+        self, supervisor: str, tasks: Collection[int], *, holder: str | None = None
+    ) -> list[int]:
+        """Renew the leases of the tasks that the holder (None: the supervisor name) still
+        holds. Returns the
         others, sorted: the token left the state, was cancelled, or the lease ended.
         The supervisor stops the routines of those tasks."""
         _check_supervisor(supervisor)
         with self._transaction() as tx:
-            renewed = tx.renew_leases(supervisor, tasks, tx.now + self.lease)
+            renewed = tx.renew_leases(_holder(holder, supervisor), tasks, tx.now + self.lease)
         return sorted(set(tasks) - renewed)
 
     @_retried
@@ -853,7 +872,9 @@ class Engine:
         if not 0 < len(line) <= NOTE_LENGTH:
             raise InvalidPayload(f"a note is 1 to {NOTE_LENGTH} characters")
         with self._transaction() as tx:
-            held = self._worked_task(tx, task, holder or supervisor, waiting=False, attempt=attempt)
+            held = self._worked_task(
+                tx, task, _holder(holder, supervisor), waiting=False, attempt=attempt
+            )
             tx.append(held.token, "note", task=held.id, text=line)
 
     @_retried
@@ -880,7 +901,9 @@ class Engine:
             except (TypeError, ValueError) as error:
                 raise InvalidPayload(f"the value of {key!r} is not JSON: {error}") from None
         with self._transaction() as tx:
-            held = self._worked_task(tx, task, holder or supervisor, waiting=False, attempt=attempt)
+            held = self._worked_task(
+                tx, task, _holder(holder, supervisor), waiting=False, attempt=attempt
+            )
             if value is None:
                 if tx.forget(held.token, held.state, key):
                     tx.append(held.token, "memory_deleted", state=held.state, memory_key=key)
@@ -910,7 +933,7 @@ class Engine:
             raise refused(f"task {task_id} is at attempt {task.attempt}, not attempt {attempt}")
         if task.status not in WORKED_ON:
             raise TaskNotHeld(f"task {task_id} is {task.status}; no one works on it now")
-        if task.claimed_by != holder:
+        if task.holder != holder:
             raise TaskNotHeld(f"task {task_id} is not held by {holder!r}")
         if waiting and task.status != "claimed":
             raise TaskNotHeld(f"task {task_id} is {task.status}; only a claimed task waits")
@@ -922,7 +945,7 @@ class Engine:
         if outcome.kind == "failed":
             error = outcome.error or "the routine failed, and said no more"
             self._task_failed(tx, row, task, error)
-            return Fired(_token(row))
+            return Fired(_shown(tx, row))
         graph = self._graph(row)
         context = {**row.context, **outcome.context}
         if errors := graph.context_errors(context):
@@ -934,7 +957,7 @@ class Engine:
             self._apply(tx, row, outcome.context, outcome.schedules, context)
             task.status, task.lease_until = "waiting", None
             tx.append(row.token, "task_waiting", task=task.id)
-            return Fired(_token(row))
+            return Fired(_shown(tx, row))
         event = outcome.event or ""
         emits = graph.state(task.state).emits
         if event not in emits:
@@ -960,12 +983,12 @@ class Engine:
             )  # fmt: skip
             task.status, task.lease_until = "done", None
             tx.append(row.token, "task_done", task=task.id)
-            return Fired(_token(row))
+            return Fired(_shown(tx, row))
         self._apply(tx, row, outcome.context, outcome.schedules, context)
         refusal = self._route(tx, row, event, outcome.payload, key=None, task=task)
         if refusal is not None:
             raise RuntimeError(f"the decision found a transition, but routing refused: {refusal}")
-        return Fired(_token(row))
+        return Fired(_shown(tx, row))
 
     def _apply(
         self,
@@ -1385,7 +1408,12 @@ class Engine:
             ) from None
 
 
-def _token(row: tables.Token) -> Token:
+def _shown(tx: Transaction, row: tables.Token) -> Token:
+    """The token as a caller sees it: with the holder of its task, while claimed or waiting."""
+    return _token(row, tx.current_holders([row.token]).get(row.token))
+
+
+def _token(row: tables.Token, holder: str | None = None) -> Token:
     return Token(
         token=public_id(row.token),
         state=row.state,
@@ -1395,6 +1423,7 @@ def _token(row: tables.Token) -> Token:
         entered_at=row.entered_at.replace(tzinfo=UTC),
         parent=None if row.parent is None else public_id(row.parent),
         labels=cast("dict[str, str]", dict(row.labels)),
+        holder=holder,
     )
 
 
@@ -1505,6 +1534,22 @@ def _check_outcome(outcome: Outcome) -> None:
     for schedule in outcome.schedules:
         if problem := _not_json(schedule.payload):
             raise InvalidPayload(f"a timer for {schedule.event!r} is not JSON: {problem}")
+
+
+def check_holder(value: object) -> str:
+    """A holder that an app's `holder_of` returned: 1 to `MAX_HOLDER` letters, digits,
+    `.`, `_`, `:` or `-`. Anything else is `InvalidArgument`, which names the rule."""
+    if not isinstance(value, str) or not re.fullmatch(HOLDER_PATTERN, value):
+        raise InvalidArgument(
+            f"holder_of must return a holder id of 1 to {MAX_HOLDER} characters from "
+            f"[A-Za-z0-9._:-], not {value!r}"
+        )
+    return value
+
+
+def _holder(holder: str | None, supervisor: str) -> str:
+    """The holder of a call: the one given, else the supervisor name (as in 0.6)."""
+    return holder if holder is not None else supervisor
 
 
 def _check_supervisor(supervisor: str) -> None:

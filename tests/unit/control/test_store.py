@@ -96,13 +96,13 @@ def test_a_claim_takes_the_oldest_queued_task_of_an_active_token() -> None:
             tx.queue_task(token, "coding", 1)
 
     with store.transaction(NOW) as tx:
-        task = tx.claim_task("box-1", ["coding"])
+        task = tx.claim_task("box-1", "box-1", ["coding"])
         assert task is not None
         assert (task.token, task.status, task.claimed_by, task.attempt) == (
             "T-2", "claimed", "box-1", 1,
         )  # fmt: skip
     with store.transaction(NOW) as tx:
-        assert tx.claim_task("box-1", ["testing"]) is None
+        assert tx.claim_task("box-1", "box-1", ["testing"]) is None
 
 
 def test_renewing_leases_names_only_the_tasks_the_supervisor_still_holds() -> None:
@@ -113,7 +113,7 @@ def test_renewing_leases_names_only_the_tasks_the_supervisor_still_holds() -> No
         with store.transaction(NOW) as tx:
             tx.queue_task(token, "coding", 1)
         with store.transaction(NOW) as tx:
-            task = tx.claim_task(supervisor, ["coding"])
+            task = tx.claim_task(supervisor, supervisor, ["coding"])
             assert task is not None
             held.append(task.id)
     until = utc(NOW + timedelta(minutes=2))
@@ -133,7 +133,7 @@ def test_renewing_leases_does_not_revive_one_whose_lease_already_ended() -> None
     with store.transaction(NOW) as tx:
         tx.queue_task("T-1", "coding", 1)
     with store.transaction(NOW) as tx:
-        task = tx.claim_task("box-1", ["coding"])
+        task = tx.claim_task("box-1", "box-1", ["coding"])
         assert task is not None
         task.lease_until = utc(NOW + timedelta(minutes=2))
         task_id = task.id
@@ -359,7 +359,7 @@ def test_a_claim_names_a_child_workflows_state_as_workflow_slash_state() -> None
 
     def claimed(states: list[str]) -> str | None:
         with store.transaction(NOW) as tx:
-            task = tx.claim_task("box", states)
+            task = tx.claim_task("box", "box", states)
             return None if task is None else task.token
 
     assert claimed(["a/check", "b/triage"]) is None

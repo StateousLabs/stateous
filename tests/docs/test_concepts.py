@@ -29,6 +29,7 @@ WORDS = [
     "context",
     "payload",
     "task",
+    "holder",
     "routine",
     "supervisor",
     "control plane",
@@ -127,6 +128,14 @@ FACTS: dict[str, list[str]] = {
         "retries=",
         "`error`",
         "```mermaid",
+    ],
+    "concepts/holders.md": [
+        "holder_of",
+        "holder_for",
+        "`task_not_held`",
+        "[A-Za-z0-9._:-]",
+        'routes="tasks"',
+        "`task_claimed`",
     ],
     "concepts/guards.md": [
         "when=",

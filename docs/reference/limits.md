@@ -33,6 +33,7 @@ The HTTP API refuses a request that is larger than these sizes.
 | The labels of a token | 16; a key has at most 64 characters, a value 1 to 256 |
 | The label keys of a scope | 4 |
 | A supervisor's name | 256 characters in a claim; 128 characters in `stateous.yaml` |
+| A holder id from `holder_of` | 128 characters of `[A-Za-z0-9._:-]`; with no `holder_of`, the holder is the supervisor name, 256 characters |
 | A note | 500 characters |
 | A memory key | 128 characters |
 | The states in one claim, and the tasks in one heartbeat | 1000 |

@@ -89,6 +89,7 @@ nav:
       - Where data goes: concepts/data.md
       - The two sides: concepts/two-sides.md
       - Tasks and routines: concepts/tasks-and-routines.md
+      - Holders: concepts/holders.md
       - Guards: concepts/guards.md
       - Timers and timeouts: concepts/timers.md
       - Context, notes and memory: concepts/context-notes-memory.md

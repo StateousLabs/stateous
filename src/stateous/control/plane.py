@@ -21,7 +21,7 @@ from typing import Any, cast
 
 from sqlalchemy.engine import Engine as Database
 
-from stateous.control.access import Action, Authorize
+from stateous.control.access import Action, Authorize, HolderOf
 from stateous.control.clock import LOST, TICK_EVERY, Clock
 from stateous.control.engine import (
     DEFAULT_LEASE,
@@ -32,6 +32,7 @@ from stateous.control.engine import (
     Purged,
     RecordedGraph,
     Token,
+    check_holder,
     check_limit,
     check_start_key,
     utcnow,
@@ -95,6 +96,12 @@ class ControlPlane:
     `Forbidden`. Each call takes the keyword `caller`, which the transport gives.
     With no authorizer, every call is allowed.
 
+    `holder_of(caller, supervisor)` names the holder of each task call: who holds the
+    task that the supervisor claims. It returns a holder id, 1 to 128 characters from
+    `[A-Za-z0-9._:-]`; any other value is `InvalidArgument`. It runs just before the
+    call's transaction, so a bad value changes nothing. With none, the holder is the
+    supervisor name.
+
     `exclusive=False` (Postgres only) makes this control plane one of several
     replicas of the namespace: it takes no hold, and its clock runs beside theirs.
     `direct` is a direct connection for session-level work (the hold, LISTEN), for a
@@ -114,8 +121,10 @@ class ControlPlane:
         direct: str | Database | None = None,
         scope: Sequence[str] = (),
         scope_of: ScopeOf | None = None,
+        holder_of: HolderOf | None = None,
     ) -> None:
         self._authorize = authorize
+        self._holder_of = holder_of
         self._scope_keys = _scope_keys(scope)
         self._scope_of = scope_of
         self._exclusive = exclusive
@@ -336,6 +345,13 @@ class ControlPlane:
 
     # ── supervisors ─────────────────────────────────────────────────────
 
+    def holder_for(self, supervisor: str, *, caller: object = None) -> str:
+        """The holder of a task call by `supervisor`, from `caller`: what `holder_of`
+        returns, checked; with no `holder_of`, the supervisor name."""
+        if self._holder_of is None:
+            return supervisor
+        return check_holder(self._holder_of(caller, supervisor))
+
     def claim(
         self,
         supervisor: str,
@@ -354,7 +370,10 @@ class ControlPlane:
         if wanted is None:
             return None
         self._allow(caller, "claim", wanted)
-        return self._engine.claim(supervisor, states, request=request, labels=wanted or None)
+        holder = self.holder_for(supervisor, caller=caller)
+        return self._engine.claim(
+            supervisor, states, holder=holder, request=request, labels=wanted or None
+        )
 
     def count_claimed(self, labels: Mapping[str, str]) -> int:
         """How many tasks are claimed now whose token has each of `labels`: for an
@@ -375,7 +394,10 @@ class ControlPlane:
         scope is `TaskNotFound`."""
         self._task_in_scope(task, scope, caller)
         self._allow_task(caller, "report", task)
-        return self._engine.report(task, outcome, supervisor=supervisor, attempt=attempt)
+        holder = self.holder_for(supervisor, caller=caller)
+        return self._engine.report(
+            task, outcome, supervisor=supervisor, holder=holder, attempt=attempt
+        )
 
     def heartbeat(
         self,
@@ -388,16 +410,25 @@ class ControlPlane:
         """Renew the leases of `tasks`. Returns the tasks that the supervisor lost. A
         task of another scope, or one that the authorizer refuses, is lost too, and
         its lease is not renewed."""
+        holder = self.holder_for(supervisor, caller=caller)
         outside = self._outside_scope(tasks, scope, caller)
         tasks = [t for t in tasks if t not in outside]
         if self._authorize is None:
-            lost = set(self._engine.heartbeat(supervisor, tasks)) if tasks else set[int]()
+            lost = (
+                set(self._engine.heartbeat(supervisor, tasks, holder=holder))
+                if tasks
+                else set[int]()
+            )
             return sorted(lost | outside)
         labels = self._engine.task_labels(tasks)
         check = self._authorize
         refused = {t for t, found in labels.items() if not check(caller, "heartbeat", found)}
         allowed = [t for t in tasks if t not in refused]
-        lost = set(self._engine.heartbeat(supervisor, allowed)) if allowed else set[int]()
+        lost = (
+            set(self._engine.heartbeat(supervisor, allowed, holder=holder))
+            if allowed
+            else set[int]()
+        )
         return sorted(lost | refused | outside)
 
     def note(
@@ -413,7 +444,8 @@ class ControlPlane:
         """One line of progress in the token's history."""
         self._task_in_scope(task, scope, caller)
         self._allow_task(caller, "note", task)
-        self._engine.note(task, text, supervisor=supervisor, attempt=attempt)
+        holder = self.holder_for(supervisor, caller=caller)
+        self._engine.note(task, text, supervisor=supervisor, holder=holder, attempt=attempt)
 
     def set_memory(
         self,
@@ -429,7 +461,10 @@ class ControlPlane:
         """Save one key of the routine's memory for the task's token and state."""
         self._task_in_scope(task, scope, caller)
         self._allow_task(caller, "memory", task)
-        self._engine.set_memory(task, key, value, supervisor=supervisor, attempt=attempt)
+        holder = self.holder_for(supervisor, caller=caller)
+        self._engine.set_memory(
+            task, key, value, supervisor=supervisor, holder=holder, attempt=attempt
+        )
 
     # ── scopes ──────────────────────────────────────────────────────────
 
@@ -753,6 +788,9 @@ class AsCaller:
 
     def purge(self, token: str) -> Purged:
         return self.plane.purge(token, caller=self.caller)
+
+    def holder_for(self, supervisor: str) -> str:
+        return self.plane.holder_for(supervisor, caller=self.caller)
 
     def claim(
         self,

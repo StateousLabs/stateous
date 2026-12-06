@@ -149,6 +149,10 @@ The authorizer is your function. `Action` names what a caller does.
 
 ::: stateous.control.access.Authorize
 
+`holder_of` names the holder of each task call. It runs just before the call's transaction, so a bad value changes nothing. See [Holders](../concepts/holders.md).
+
+::: stateous.control.access.HolderOf
+
 ::: stateous.NoticesOff
 
 These errors come from the database, when a control plane opens.

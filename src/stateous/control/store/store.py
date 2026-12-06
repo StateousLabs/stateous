@@ -1116,6 +1116,7 @@ class Transaction:
     def claim_task(
         self,
         supervisor: str,
+        holder: str,
         states: Collection[str],
         labels: dict[str, str] | None = None,
     ) -> tables.Task | None:
@@ -1142,6 +1143,7 @@ class Transaction:
             if task is None or task.status != "queued" or row is None or row.status != "active":
                 continue  # it changed after the first read
             task.status, task.claimed_by = "claimed", supervisor
+            task.holder, task.claimed_at = holder, self.now
             task.attempt += 1
             return task
         return None
@@ -1181,8 +1183,8 @@ class Transaction:
         )
         self._session.flush()
 
-    def renew_leases(self, supervisor: str, ids: Collection[int], until: datetime) -> set[int]:
-        """Move the lease of each task in `ids` that `supervisor` still holds (claimed,
+    def renew_leases(self, holder: str, ids: Collection[int], until: datetime) -> set[int]:
+        """Move the lease of each task in `ids` that `holder` still holds (claimed,
         by it, with no lease yet, or a lease that has not yet ended) to `until`.
         Returns those ids. A task whose lease already ended is not renewed: it is
         reported lost, even before the sweep that frees it runs. No token lock: one
@@ -1193,7 +1195,7 @@ class Transaction:
             update(tables.Task)
             .where(
                 tables.Task.id.in_(sorted(ids)),
-                tables.Task.claimed_by == supervisor,
+                tables.Task.holder == holder,
                 tables.Task.status == "claimed",
                 or_(tables.Task.lease_until.is_(None), tables.Task.lease_until >= self.now),
             )
@@ -1202,6 +1204,19 @@ class Transaction:
             .execution_options(synchronize_session=False)
         )
         return set(renewed)
+
+    def current_holders(self, tokens: Collection[str]) -> dict[str, str]:
+        """The holder of each token in `tokens` whose task is claimed or waiting now."""
+        if not tokens:
+            return {}
+        rows = self._session.execute(
+            select(tables.Task.token, tables.Task.holder).where(
+                tables.Task.token.in_(sorted(tokens)),
+                tables.Task.status.in_(("claimed", "waiting")),
+                tables.Task.holder.is_not(None),
+            )
+        )
+        return {token: holder for token, holder in rows if holder is not None}
 
     def end_lease(self, task_id: int) -> bool:
         """End the lease of a claimed task, only if it is still over now. False if a
