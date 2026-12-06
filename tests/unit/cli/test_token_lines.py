@@ -64,6 +64,11 @@ def test_a_purged_line_counts_the_children() -> None:
         ),
         ("task_cancelled", {"task": 4}, "task 4 cancelled"),
         (
+            "task_silent",
+            {"holder": "h1", "attempt": 2},
+            "the task went silent: kept for h1 (attempt 2 ended, not failed)",
+        ),
+        (
             "event_accepted",
             {"event": "passed", "payload": {"passed": 3}, "state": "testing"},
             'passed in testing: {"passed": 3}',

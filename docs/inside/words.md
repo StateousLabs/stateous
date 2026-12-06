@@ -34,6 +34,10 @@ The supervisor's local file of messages that the control plane did not answer ye
 
 A key that you give with an event from outside. A second event with the same key applies nothing, and gets the answer "duplicate". See [Reliability](../concepts/reliability.md).
 
+### reservation
+
+A queued task kept for one holder: only a claim of that holder can take it. A `same_holder_of` state makes one when the token enters it. An ended lease under `on_silence="wait"` makes one for the task's own holder. The task status is `reserved`. See [Holders](../concepts/holders.md).
+
 ### purge
 
 The deletion of a token that ended, and of its child tokens, from every table of the control plane. Nothing records it. See [Pause, resume and cancel](../concepts/pause-resume-cancel.md#purge).

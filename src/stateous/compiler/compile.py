@@ -81,6 +81,8 @@ def _state(flow: Workflow, state: State) -> dict[str, Any]:
         out["emits"] = _emits(flow, state)
     if state.same_holder_of is not None:
         out["same_holder_of"] = state.same_holder_of
+    if state.on_silence == "wait":
+        out["on_silence"] = "wait"
     return out
 
 

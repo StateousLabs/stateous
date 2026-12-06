@@ -30,7 +30,7 @@ The supervisor reports the **outcome** of the task. An outcome is one of three k
 
 A failed attempt is not the end. When the state has retries left, the task is queued again, and the next claim is the next attempt. `retries=` counts failed attempts, not claims. `retries=2` on a state gives three attempts in all. After the last failed attempt, the token gets the event `error`. If no transition takes `error`, the token fails.
 
-An ended lease also counts as a failed attempt. This occurs when a supervisor stops and sends no more heartbeats.
+An ended lease also counts as a failed attempt. This occurs when a supervisor stops and sends no more heartbeats. A state with `on_silence="wait"` is the exception: its ended lease is silence, and the task becomes `reserved` for its holder. See [Holders](holders.md#silence-is-not-a-failure).
 
 These are the statuses of a task:
 
@@ -45,6 +45,7 @@ stateDiagram-v2
     claimed --> waiting: the routine returns None
     waiting --> done: report of an event by its supervisor
     claimed --> queued: the attempt fails, retries are left
+    claimed --> reserved: the lease ends, on_silence is wait
     claimed --> failed: the attempt fails, no retries are left
     queued --> cancelled: the token leaves the state
     claimed --> cancelled: the token leaves on another event

@@ -250,17 +250,18 @@ def _counted_events(flow: Workflow) -> Iterable[str]:
 def _holder_rules(flow: Workflow) -> Iterable[str]:
     """The checks of `same_holder_of`: every path from START passes the named state, the
     state can take `holder_lost`, and no `holder_lost` loop runs only through states
-    with `same_holder_of`."""
+    with `same_holder_of`. A state with `on_silence="wait"` can take `holder_lost` too."""
     for state in flow.states.values():
-        if state.same_holder_of is None:
+        if state.same_holder_of is not None:
+            named = flow.states[state.same_holder_of]
+            path = _path_avoiding(flow, state, named)
+            if path is not None:
+                yield (
+                    f"state {state.name!r}: a path from START reaches it without passing "
+                    f"{named.name!r} (same_holder_of): {path}"
+                )
+        elif state.on_silence != "wait":
             continue
-        named = flow.states[state.same_holder_of]
-        path = _path_avoiding(flow, state, named)
-        if path is not None:
-            yield (
-                f"state {state.name!r}: a path from START reaches it without passing "
-                f"{named.name!r} (same_holder_of): {path}"
-            )
         if not _takes(flow, state, HOLDER_LOST):
             yield f"state {state.name!r}: add a transition on {HOLDER_LOST!r}"
     yield from _holder_lost_loops(flow)

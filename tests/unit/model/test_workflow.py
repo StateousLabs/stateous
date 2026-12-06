@@ -440,3 +440,14 @@ def test_the_new_own_events_cannot_be_declared(name: str) -> None:
     assert name in RESERVED_EVENTS
     with pytest.raises(DefinitionError, match=f"event {name!r} is Stateous's own"):
         Workflow("w").event(name)
+
+
+def test_on_silence_is_retry_or_wait() -> None:
+    flow = Workflow("w")
+
+    assert flow.state("a").on_silence == "retry"
+    assert flow.state("b", on_silence="wait").on_silence == "wait"
+    with pytest.raises(
+        DefinitionError, match="state 'c': on_silence must be 'retry' or 'wait', not 'ignore'"
+    ):
+        flow.state("c", on_silence="ignore")  # type: ignore[arg-type]

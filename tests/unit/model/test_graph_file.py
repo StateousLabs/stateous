@@ -262,3 +262,19 @@ def test_a_graph_file_with_a_valid_same_holder_of_loads() -> None:
     }
 
     assert load_graph(json.dumps(document)) == document
+
+
+@pytest.mark.parametrize("value", ["ignore", 1, None])
+def test_a_graph_file_whose_on_silence_is_not_retry_or_wait_is_refused(value: object) -> None:
+    document = parallel_document()
+    document["states"]["late"] = {"emits": [], "on_silence": value}
+
+    with pytest.raises(GraphFileError, match="state 'late': on_silence is 'retry' or 'wait'"):
+        load_graph(json.dumps(document))
+
+
+def test_a_graph_file_with_on_silence_wait_loads() -> None:
+    document = parallel_document()
+    document["states"]["late"] = {"emits": [], "on_silence": "wait"}
+
+    assert load_graph(json.dumps(document)) == document

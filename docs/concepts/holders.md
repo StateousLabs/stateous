@@ -54,10 +54,33 @@ When a token enters `review`, its task is **reserved** for the holder of the tok
 
 - `same_holder_of` names the state itself, a parallel state, START, END, or a state of another workflow.
 - A path from START reaches the state without passing the named state.
-- The state has no transition on `holder_lost`.
+- The state has `same_holder_of` or `on_silence="wait"`, and no transition on `holder_lost`.
+- `on_silence` is not `"retry"` or `"wait"`.
 - The `holder_lost` transitions can loop back through `same_holder_of` states. A transition on `holder_lost` must not lead back into a `same_holder_of` state through other `same_holder_of` states. Else a released holder could make the token move without end.
 
-**Tasks-only routes.** `create_app(plane, routes="tasks")` serves only the routes of a supervisor: claim, heartbeat, report, note, memory and health. Every other route answers 404 `not_found`. Use it for the port that supervisors reach.
+### Silence is not a failure
+
+A person can leave the screen for an hour. Their supervisor then sends no heartbeat, and the lease ends. Say that this is not a failed attempt:
+
+```python
+coding = flow.state("coding", retries=2, on_silence="wait")
+flow.transition(coding, triage, on="holder_lost")
+```
+
+The default is `on_silence="retry"`: an ended lease is a failed attempt, as in 0.6. With `"wait"`, an ended lease is silence:
+
+- The failures of the task stay as they are. `retries` counts failed reports only.
+- The task is reserved for its holder. Only that holder can claim it. The next claim is the next attempt, and the grant carries the saved memory and says `"reserved": true`.
+- A report of the old attempt is refused with `attempt_over`.
+- The history shows `task_silent` with the `holder` and the `attempt`.
+- The run limit of the token stops.
+- A holder that was released keeps the reservation. A release ends a reservation only when a `same_holder_of` state is entered, or a lock is granted.
+
+A state with `on_silence="wait"` needs a transition on `holder_lost`, as a state with `same_holder_of` does.
+
+### Tasks-only routes
+
+`create_app(plane, routes="tasks")` serves only the routes of a supervisor: claim, heartbeat, report, note, memory and health. Every other route answers 404 `not_found`. Use it for the port that supervisors reach.
 
 ## Example
 
@@ -82,6 +105,7 @@ assert plane.get("T-1").holder == "user-u42"
 - A bad value from `holder_of` changes nothing.
 - Without `holder_of`, a task is held by the supervisor name, as in 0.6.
 - A reserved task is never granted to another holder.
+- Under `on_silence="wait"`, silence adds no failure.
 - Not guaranteed: that two holders are different people. Your `holder_of` decides that.
 
 ## See also

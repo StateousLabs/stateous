@@ -58,6 +58,7 @@ INSIDE_WORDS = [
     "idempotency key",
     "held event",
     "purge",
+    "reservation",
 ]
 """The words of how Stateous works inside. `inside/words.md` defines each one."""
 

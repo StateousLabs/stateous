@@ -16,7 +16,7 @@ import re
 import types
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Union, cast, get_args, get_origin
+from typing import Any, Literal, Union, cast, get_args, get_origin
 
 from pydantic import BaseModel
 
@@ -65,6 +65,7 @@ RESERVED_EVENTS = (
 """Events Stateous fires itself. Transitions use them by name; no one declares them."""
 
 JOINS = ("all", "any")
+SILENCES = ("retry", "wait")
 """How a parallel state joins: when each child has ended, or when the first one has."""
 
 MAX_TOKEN_ID = 128
@@ -114,6 +115,9 @@ class State:
     same_holder_of: str | None = None
     """The name of a state of the same workflow: the task of this state is reserved for
     the holder of the token's latest task of that state."""
+    on_silence: str = "retry"
+    """What a lease that ends means: `retry` (a failed attempt) or `wait` (silence: the
+    task is reserved for its holder, and no failure is counted)."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -194,6 +198,7 @@ class Workflow:
         inputs: Sequence[str] = (),
         into: str | None = None,
         same_holder_of: State | None = None,
+        on_silence: Literal["retry", "wait"] = "retry",
     ) -> State:
         """Add a state to the workflow.
 
@@ -222,6 +227,10 @@ class Workflow:
             same_holder_of: Another state of this workflow, with a routine. The
                 task of this state is reserved for the holder of the token's latest
                 task of that state: only that holder can claim it.
+            on_silence: What a lease that ends means. `"retry"`: a failed attempt,
+                as before. `"wait"`: silence, not a failure. No failure is counted, and
+                the task is reserved for its holder until that holder claims it again.
+                The state then needs a transition on `holder_lost`.
 
         Returns:
             The state, to use in transitions.
@@ -231,7 +240,7 @@ class Workflow:
                 Or the timeout is not a duration, `retries` is not 0 or more, or
                 `parallel`, `join`, `inputs` or `into` breaks a rule of a parallel
                 state. Or `same_holder_of` is not another state of this workflow
-                with a routine.
+                with a routine, or `on_silence` is not `"retry"` or `"wait"`.
         """
         if name in (START.name, END.name):
             raise DefinitionError(
@@ -267,6 +276,10 @@ class Workflow:
                 )
             _check_into(f"state {name!r}", self.context, into, Branches)
         named = self._same_holder_of(name, same_holder_of)
+        if on_silence not in SILENCES:
+            raise DefinitionError(
+                f"state {name!r}: on_silence must be 'retry' or 'wait', not {on_silence!r}"
+            )
         declared = State(
             name,
             workflow=self.name,
@@ -277,6 +290,7 @@ class Workflow:
             inputs=tuple(inputs),
             into=into,
             same_holder_of=named,
+            on_silence=on_silence,
         )
         self.states[name] = declared
         return declared

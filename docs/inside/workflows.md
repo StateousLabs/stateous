@@ -312,8 +312,9 @@ Scheduled. Each tick of the clock of [Serve](#serve), about each second, looks f
 
 1. Find each claimed task with a lease that ended.
 2. For each task, in its own transaction: read it again. Skip it when it is no longer claimed, or when a heartbeat renewed it.
-3. End the lease, and count a failed attempt with the reason `<supervisor> stopped answering: no heartbeat for 2 minutes`.
+3. End the lease. If the state has `on_silence="wait"`, go to step 5. Else count a failed attempt with the reason `<supervisor> stopped answering: no heartbeat for 2 minutes`.
 4. Continue as a `failed` report: queue the task again while retries are left. Else the token gets `error`, or fails.
+5. Under `wait`: count no failure. Reserve the task for its holder, and cancel the token's run-limit timers. The next claim of that holder is the next attempt.
 
 **Actors**
 
@@ -325,6 +326,7 @@ Scheduled. Each tick of the clock of [Serve](#serve), about each second, looks f
 
 | On | Emitted |
 |---|---|
+| `on_silence="wait"` | Ledger: `task_silent` (`holder`, `attempt`). The task is `reserved`. No failure is counted. |
 | retries left | Ledger: `task_failed` (`build-box-1 stopped answering: no heartbeat for 2 minutes`), `task_retrying`. The task is `queued`. |
 | no retries left | Ledger: `task_failed`, then `event_accepted` for `error`, or `failed` with the reason `'coding' failed, and has no transition on 'error': ...`. |
 | a paused token, no retries left | Ledger: `task_failed`, then `event_deferred` for `error`. |
@@ -334,8 +336,8 @@ Scheduled. Each tick of the clock of [Serve](#serve), about each second, looks f
 
 | | Fields |
 |---|---|
-| In | `tasks`: `status`, `lease_until`, `claimed_by`, `attempt`. The state's `retries`. |
-| Out | `tasks`: `status` (`queued` or `failed`), `claimed_by` (cleared for a retry), `lease_until` (cleared). The routine's own timers of the attempt are cancelled. |
+| In | `tasks`: `status`, `lease_until`, `claimed_by`, `holder`, `attempt`. The state's `retries` and `on_silence`. |
+| Out | `tasks`: `status` (`queued`, `reserved` or `failed`), `claimed_by` (cleared for a retry or silence), `lease_until` (cleared), `failures` (not changed by silence), `reserved_for` (the holder, under `wait`). The routine's own timers of the attempt are cancelled. |
 
 ## Timer fires
 

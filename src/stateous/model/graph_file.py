@@ -12,6 +12,7 @@ import json
 from typing import Any, cast
 
 from stateous.model.durations import duration_problem
+from stateous.model.workflow import SILENCES
 
 FORMAT = 1
 """The version of the graph file's own layout, as its `stateous` key."""
@@ -155,6 +156,11 @@ def _refuse_bad_states(states: Any, workflows: set[str], workflow: str) -> None:
             raise GraphFileError(f"the graph file's state {name!r} is not an object")
         settings = cast("dict[str, Any]", options)
         _refuse_bad_same_holder_of(name, settings, cast("dict[str, Any]", states), workflow)
+        if "on_silence" in settings and settings["on_silence"] not in SILENCES:
+            raise GraphFileError(
+                f"the graph file's state {name!r}: on_silence is 'retry' or 'wait', "
+                f"not {settings['on_silence']!r}"
+            )
         timeout = settings.get("timeout")
         if timeout is not None and (problem := duration_problem(timeout)):
             raise GraphFileError(f"the graph file's state {name!r}: {problem}")

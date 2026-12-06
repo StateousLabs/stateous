@@ -259,6 +259,11 @@ def _what(kind: str, data: dict[str, Any]) -> str:
             return f"task {get('task')} is tried again (attempt {get('attempt')})"
         case "task_cancelled":
             return f"task {get('task')} cancelled"
+        case "task_silent":
+            return (
+                f"the task went silent: kept for {get('holder')} "
+                f"(attempt {get('attempt')} ended, not failed)"
+            )
         case "task_waiting":
             return f"task {get('task')} waits: the work goes on outside"
         case "event_accepted":

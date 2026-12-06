@@ -1142,7 +1142,8 @@ class Engine:
         return self._end_leases() + self._fire_timers()
 
     def _end_leases(self) -> int:
-        """A task whose lease ended counts as a failed attempt."""
+        """A task whose lease ended counts as a failed attempt. Under `on_silence="wait"`
+        it is silence: no failure, and the task is reserved for its holder."""
         with self._transaction() as tx:
             expired = tx.expired_leases()
         ended = 0
@@ -1154,11 +1155,24 @@ class Engine:
                 if not tx.end_lease(task_id):
                     continue  # a heartbeat renewed it meanwhile
                 row = self._existing(tx, task.token)
+                if self._graph(row).state(task.state).on_silence == "wait" and task.holder:
+                    self._silent(tx, row, task)
+                    ended += 1
+                    continue
                 who, span = task.claimed_by, _span(self.lease)
                 error = f"{who} stopped answering: no heartbeat for {span}"
                 self._task_failed(tx, row, task, error)
                 ended += 1
         return ended
+
+    def _silent(self, tx: Transaction, row: tables.Token, task: tables.Task) -> None:
+        """A lease ended under `on_silence="wait"`: no failure. The task is reserved for
+        its holder, and the run limit stops (the holder's next claim starts it again)."""
+        holder = task.holder or ""
+        task.claimed_by, task.lease_until = None, None
+        tx.append(row.token, "task_silent", holder=holder, attempt=task.attempt)
+        self._reserve(tx, row, task, holder)
+        self._cancel_run_limits(tx, row.token)
 
     def _fire_timers(self) -> int:
         """Fire each due timer as its event, from the clock, routed as any other."""

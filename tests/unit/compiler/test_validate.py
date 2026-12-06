@@ -539,3 +539,15 @@ def test_guards_may_count_the_new_own_events() -> None:
     document = compile_workflow(flow)
     guards = [t.get("when") for t in document["transitions"]]
     assert "count('holder_lost') < 1" in guards
+
+
+def test_on_silence_wait_needs_a_holder_lost_transition() -> None:
+    flow = Workflow("w")
+    work = flow.state("work", on_silence="wait")
+    flow.transition(START, work)
+    flow.transition(work, END, on=flow.event("done"))
+
+    assert "state 'work': add a transition on 'holder_lost'" in refused(flow)
+
+    flow.transition(work, work, on="holder_lost")
+    validate(flow)

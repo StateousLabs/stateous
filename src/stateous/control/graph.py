@@ -52,6 +52,8 @@ class StateSpec:
     """A parallel state's context field for the join's branches."""
     same_holder_of: str | None = None
     """The state whose latest holder this state's task is reserved for."""
+    on_silence: str = "retry"
+    """`wait`: a lease that ends is silence, not a failed attempt."""
 
 
 @dataclass(frozen=True)
@@ -170,6 +172,7 @@ def _state(name: str, spec: dict[str, Any]) -> StateSpec:
         inputs=tuple(spec.get("inputs", ())),
         into=spec.get("into"),
         same_holder_of=spec.get("same_holder_of"),
+        on_silence=spec.get("on_silence", "retry"),
     )
 
 
