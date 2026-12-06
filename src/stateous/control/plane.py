@@ -402,7 +402,9 @@ class ControlPlane:
         A repeat with the same `request` gets the same grant again."""
         wanted = self._with_scope(labels, self._scope(scope, caller))
         if wanted is None:
-            self._engine.touch(self.holder_for(supervisor, caller=caller))  # nothing can match
+            # The labels name another scope: nothing can match, but the claim is contact.
+            self._allow(caller, "claim", dict(labels or {}))
+            self._engine.touch(self.holder_for(supervisor, caller=caller))
             return None
         self._allow(caller, "claim", wanted)
         holder = self.holder_for(supervisor, caller=caller)
@@ -640,8 +642,9 @@ class ControlPlane:
 
     def tick(self) -> int:
         """One step of the clock: renew the hold, then end expired leases and fire due
-        timers. Returns how many. Raises `HoldLost` when another control plane took
-        the database."""
+        timers, then tell the tokens of quiet and returning holders (presence). Returns
+        how many leases ended and timers fired: presence events are not counted. Raises
+        `HoldLost` when another control plane took the database."""
         if not self._store.keep_serving():
             self._lost = True
             raise HoldLost(LOST)

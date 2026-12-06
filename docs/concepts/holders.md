@@ -93,7 +93,9 @@ There is one contact for each holder, in all scopes. A claim in scope `a` is con
 - The clock checks at each tick. A holder gets one `holder_quiet` for each token in each absence.
 - A token with no transition on `holder_quiet`, or whose guards all miss, records `event_dropped`. The token stays.
 
-A claimed task under the default `on_silence="retry"` cannot be quiet. A heartbeat is contact, and a lease that ends queues the task again.
+A claimed task under the default `on_silence="retry"` cannot be quiet before its lease ends. A heartbeat is contact, and a lease that ends queues the task again. A `quiet_after` under 2 minutes can still make it quiet.
+
+A transition on `holder_quiet` or `holder_back` moves the token. So a self-loop enters the state again, and cancels the holder's task. To be told without moving, leave the transition out: the event is recorded as `event_dropped`. Or collect the event with a collector.
 
 **`holder_back`.** After a `holder_quiet`, the holder makes contact again. At the clock's next tick, each token that was told gets `holder_back`, with `{"holder": ..., "quiet_since": ...}`. The call itself fires nothing.
 

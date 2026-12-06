@@ -5,14 +5,14 @@ contact, and under the default `on_silence="retry"` a lease end requeues the tas
 queued task is not a quiet candidate. Each test names its setup: a `waiting` task (the
 routine returned None) or a state with `on_silence="wait"` (a `reserved` task)."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from stateous import ALL_SCOPES, ControlPlane
 from stateous.control.engine import DEFAULT_QUIET_AFTER, Engine
-from stateous.control.errors import InvalidPayload, TaskNotHeld
+from stateous.control.errors import Forbidden, InvalidPayload, TaskNotHeld
 from stateous.control.views import Holder, TaskRef
 from stateous.model.graph_file import structure
 from stateous.model.wire import Outcome, TaskGrant
@@ -20,6 +20,10 @@ from stateous.model.wire import Outcome, TaskGrant
 from .support import Clock, new_engine
 
 QUIET, BACK = "holder_quiet", "holder_back"
+
+
+def iso(moment: datetime) -> str:
+    return moment.isoformat().replace("+00:00", "Z")
 
 
 def document(
@@ -148,6 +152,8 @@ def test_contact_is_one_per_holder_across_scopes() -> None:
         assert grant is not None
         clock.advance(minutes=3)
         assert plane.claim("h1", ["work"], scope={"tenant": "b"}) is None  # empty, scope b
+        clock.advance(minutes=1)
+        assert plane.claim("h1", ["nothing"], scope=ALL_SCOPES) is None  # empty, all scopes
 
         seen_by_b = plane.holder("h1", scope={"tenant": "b"})
         seen_by_a = plane.holder("h1", scope={"tenant": "a"})
@@ -161,7 +167,9 @@ def test_contact_is_one_per_holder_across_scopes() -> None:
 
 def test_holder_quiet_fires_once_per_absence() -> None:
     clock = Clock()
-    engine, _ = waiting_engine(clock)
+    engine, _ = waiting_engine(
+        clock, quiet_handled=False, back_handled=False
+    )  # dropped: task stays
     claimed_at = clock.now
 
     clock.advance(minutes=14)
@@ -169,15 +177,34 @@ def test_holder_quiet_fires_once_per_absence() -> None:
     assert not events(engine, "T-1", QUIET)
     clock.advance(minutes=2)
     engine.tick()
+    for _ in range(3):
+        clock.advance(minutes=5)
+        engine.tick()
+
+    [quiet] = events(engine, "T-1", QUIET)
+    assert quiet.kind == "event_dropped"
+    assert len(events(engine, "T-1", QUIET)) == 1  # the mark holds back the next ticks
+
+    engine.claim("h1", [])  # contact: the holder is back, then absent again
+    contact = clock.now
+    engine.tick()
+    assert len(events(engine, "T-1", BACK)) == 1
+    clock.advance(minutes=16)
+    engine.tick()
+    assert len(events(engine, "T-1", QUIET)) == 2  # a second absence
+    assert claimed_at < contact
+
+
+def test_the_first_quiet_event_carries_the_claim_time_as_since() -> None:
+    clock = Clock()
+    engine, _ = waiting_engine(clock)
+    claimed_at = clock.now
+    clock.advance(minutes=16)
+    engine.tick()
 
     [quiet] = events(engine, "T-1", QUIET)
     assert quiet.kind == "event_accepted"
-    assert quiet.data["payload"] == {"holder": "h1", "since": "2026-10-06T09:00:00Z"}
-    assert claimed_at.isoformat().startswith("2026-10-06T09:00")
-    engine.tick()
-    clock.advance(minutes=30)
-    engine.tick()
-    assert len(events(engine, "T-1", QUIET)) == 1
+    assert quiet.data["payload"] == {"holder": "h1", "since": iso(claimed_at)}
 
 
 def test_a_reserved_task_under_wait_is_told_quiet() -> None:
@@ -365,3 +392,37 @@ def test_the_planes_quiet_after_applies_where_a_state_sets_none() -> None:
         assert plane.holder("h1").quiet is False
         clock.advance(minutes=1)
         assert plane.holder("h1").quiet is True
+
+
+def test_a_claim_naming_another_scope_is_contact_only_when_the_authorizer_allows() -> None:
+    clock = Clock()
+    doc = document()
+    doc["context"] = "C"
+    doc["schemas"] = {"C": {"type": "object", "properties": {}}}
+    allowed = {"yes": True}
+
+    def authorize(caller: object, action: str, labels: Any) -> bool:
+        return allowed["yes"]
+
+    with ControlPlane(
+        doc, database="sqlite://", migrate=True, now=clock, scope=["tenant"], authorize=authorize
+    ) as plane:
+        mismatch = {"tenant": "other"}
+        allowed["yes"] = False
+        with pytest.raises(Forbidden):
+            plane.claim("h1", ["work"], labels=mismatch, scope={"tenant": "a"})
+        allowed["yes"] = True
+        assert plane.holder("h1", scope={"tenant": "a"}).last_contact is None
+
+        assert plane.claim("h1", ["work"], labels=mismatch, scope={"tenant": "a"}) is None
+        assert plane.holder("h1", scope={"tenant": "a"}).last_contact == clock.now
+
+
+def test_a_refused_read_of_a_holder_is_forbidden() -> None:
+    with (
+        ControlPlane(
+            document(), database="sqlite://", migrate=True, authorize=lambda _c, _a, _l: False
+        ) as plane,
+        pytest.raises(Forbidden),
+    ):
+        plane.holder("h1")

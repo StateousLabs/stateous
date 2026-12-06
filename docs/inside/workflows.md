@@ -390,7 +390,7 @@ Scheduled. Each tick of the clock of [Serve](#serve), after [Timer fires](#timer
 2. For each token, in its own transaction: read it again under its lock.
 3. Take the holder's last contact. If `now - last contact` is less than the `quiet_after` of the token's state, or of the plane, skip the token.
 4. Insert a quiet mark for the holder and the token, with `since` set to the last contact.
-5. Fire `holder_quiet` as an own event of Stateous: a transition takes it; else, or when every guard misses, record `event_dropped` with the reason, and the token stays. A paused token holds it.
+5. Fire `holder_quiet` as an own event of Stateous: a transition takes it; else, or when every guard misses, record `event_dropped` with the reason, and the token stays. A paused token is skipped, and checked again after resume.
 
 **Actors**
 
@@ -404,7 +404,6 @@ Scheduled. Each tick of the clock of [Serve](#serve), after [Timer fires](#timer
 |---|---|
 | a transition takes it | Ledger: `event_accepted` for `holder_quiet`, with `{"holder", "since"}`, and the move. |
 | no transition, or no guard matches | Ledger: `event_dropped` (`event`, `reason`). The token stays. |
-| a paused token | Ledger: `event_deferred`. |
 | the holder is in contact | Nothing. |
 | a second tick in the same absence | Nothing: the quiet mark stays until [Holder comes back](#holder-comes-back). |
 

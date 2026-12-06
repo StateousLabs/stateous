@@ -786,7 +786,7 @@ class Engine:
                 if grant := self._repeat(tx, supervisor, claimer, request, wanted):
                     return grant
             except _OtherLabels:
-                return None  # the request id is a claim of other labels: change nothing
+                return None  # the request id is a claim of other labels: no grant, no new task
         claimed = tx.claim_task(supervisor, claimer, states, wanted) if states else None
         task = None if claimed is None else claimed[0]
         if request is not None:

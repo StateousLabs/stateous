@@ -2,7 +2,10 @@
 
 from starlette.testclient import TestClient
 
+from stateous.control.api import create_app
 from stateous.control.plane import ControlPlane
+
+from .conftest import SDLC
 
 
 def test_get_holders_answers_holder_last_contact_quiet_and_tasks(
@@ -27,3 +30,13 @@ def test_get_holders_answers_holder_last_contact_quiet_and_tasks(
         {"task": task, "token": "T-1", "state": "coding", "status": "claimed", "attempt": 1}
     ]
     assert engine.holder("my laptop").tasks[0].task == task
+
+
+def test_a_refused_read_of_a_holder_is_403() -> None:
+    with (
+        ControlPlane(
+            SDLC, database="sqlite://", migrate=True, authorize=lambda _c, _a, _l: False
+        ) as plane,
+        TestClient(create_app(plane)) as http,
+    ):
+        assert http.get("/holders/h1").status_code == 403

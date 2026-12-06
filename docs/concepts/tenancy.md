@@ -27,6 +27,7 @@ So Stateous gives two small tools, and no tenancy model. Your code decides how t
 | `claim` | The labels that the claim asks for, `{}` for none. |
 | `report`, `note`, `memory`, `heartbeat` | The labels of the task's token. A refused heartbeat task counts as lost. |
 | `fire`, `pause`, `resume`, `cancel`, `read` | The labels of the token. A list keeps only the tokens that the caller may read. |
+| `read` of a holder | The labels of the call's scope, or `{}` with no scope or under `ALL_SCOPES`. A refusal is `Forbidden`; over HTTP, 403. |
 | `purge` | The labels of the token, read under its lock in the transaction of the purge. The authorizer runs while the purge holds the lock of the token's family. So it must not call the same control plane for that token: the call would wait for that lock until `lock_timeout`. A purge of a token that is not there in the call's scope is not checked: it deletes nothing. |
 
 An authorizer that allows each action that it does not name also allows `purge`, which came in 0.6.0. Name `purge` in your authorizer.
