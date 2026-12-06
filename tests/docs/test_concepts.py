@@ -31,6 +31,7 @@ WORDS = [
     "task",
     "holder",
     "presence",
+    "capacity",
     "collector",
     "lock",
     "routine",
@@ -63,6 +64,7 @@ INSIDE_WORDS = [
     "purge",
     "reservation",
     "lock queue",
+    "capacity lock",
 ]
 """The words of how Stateous works inside. `inside/words.md` defines each one."""
 

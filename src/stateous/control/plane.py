@@ -30,6 +30,7 @@ from stateous.control.access import (
     HolderOf,
     Target,
 )
+from stateous.control.capacity import Capacity
 from stateous.control.clock import LOST, TICK_EVERY, Clock
 from stateous.control.engine import (
     DEFAULT_LEASE,
@@ -122,6 +123,11 @@ class ControlPlane:
     Contact is any claim, heartbeat, report, note or memory call of the holder. A
     duration such as `"15m"`, the default.
 
+    `capacity(caller, labels)` gives the `Limit`s of each claim, from its caller and
+    labels (hard capacity: a limit's `max` is never exceeded, even by claims at the same
+    moment). Limits that share a key must carry the same labels, states, `per_holder`
+    and `counting`, or the claim is `InvalidArgument`. With none, a claim has no limit.
+
     `exclusive=False` (Postgres only) makes this control plane one of several
     replicas of the namespace: it takes no hold, and its clock runs beside theirs.
     `direct` is a direct connection for session-level work (the hold, LISTEN), for a
@@ -143,11 +149,13 @@ class ControlPlane:
         scope_of: ScopeOf | None = None,
         holder_of: HolderOf | None = None,
         quiet_after: str = "15m",
+        capacity: Capacity | None = None,
     ) -> None:
         if problem := duration_problem(quiet_after):
             raise ValueError(f"quiet_after: {problem}")
         self._authorize = _four_parameters(authorize)
         self._holder_of = holder_of
+        self._capacity = capacity
         self._scope_keys = _scope_keys(scope)
         self._scope_of = scope_of
         self._exclusive = exclusive
@@ -169,6 +177,7 @@ class ControlPlane:
                 clock=now,
                 lease=lease,
                 quiet_after=parse_duration(quiet_after),
+                scope_keys=self._scope_keys,
             )
             self._check_scope()
             self._check_graph()
@@ -503,8 +512,9 @@ class ControlPlane:
             return None
         holder = self.holder_for(supervisor, caller=caller)
         self._allow(caller, "claim", wanted, _claim_target(states, holder))
+        limits = () if self._capacity is None else self._capacity(caller, dict(wanted))
         return self._engine.claim(
-            supervisor, states, holder=holder, request=request, labels=wanted or None
+            supervisor, states, holder=holder, request=request, labels=wanted or None, limits=limits
         )
 
     def count_claimed(self, labels: Mapping[str, str]) -> int:

@@ -37,6 +37,7 @@ from typing import Any, Literal, ParamSpec, TypeVar, cast, overload
 
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from stateous.control.capacity import Limit, checked_limits
 from stateous.control.errors import (
     AttemptOver,
     ChildToken,
@@ -229,8 +230,11 @@ class Engine:
         clock: Callable[[], datetime] = utcnow,
         lease: timedelta = DEFAULT_LEASE,
         quiet_after: timedelta = DEFAULT_QUIET_AFTER,
+        scope_keys: Sequence[str] = (),
     ) -> None:
         self.store = store
+        self.scope_keys = tuple(scope_keys)
+        """The label keys of the plane's scope: the capacity locks are kept for each scope."""
         self.graph = graph
         self.clock = clock
         """The time of each transaction. Tests give a clock that they move by hand."""
@@ -872,10 +876,16 @@ class Engine:
         holder: str | None = None,
         request: str | None = None,
         labels: Mapping[str, str] | None = None,
+        limits: Sequence[Limit] = (),
     ) -> TaskGrant | None:
         """The oldest queued task of `states` whose token is active, now claimed by
         `supervisor` with a lease; None if there is none. `holder` is who holds the
         task from now on; None means the supervisor name.
+
+        With `limits`: a task is granted only if every limit that matches it stays at
+        or below its `max` after the grant (hard capacity, checked in the claim's
+        transaction); one that a limit holds back is skipped, and a claim that no limit
+        lets through answers None. Limits that disagree for one key are `InvalidArgument`.
 
         With `request`: the control plane keeps this id, and what the claim got, as
         the supervisor's last claim. A repeat of that claim (the same id) gets the
@@ -885,11 +895,12 @@ class Engine:
         _check_supervisor(supervisor)
         claimer = _holder(holder, supervisor)
         wanted = check_labels(labels)
+        checked = checked_limits(limits)
         if request is not None:
             _check_request(request)
         with self._transaction() as tx:
             tx.clear_released(claimer, wanted)  # it claims again: the release is over
-            grant = self._claim(tx, supervisor, claimer, states, request, wanted)
+            grant = self._claim(tx, supervisor, claimer, states, request, wanted, checked)
             tx.touch_contact(claimer)  # a claim that got nothing is contact too
             return grant
 
@@ -901,6 +912,7 @@ class Engine:
         states: Collection[str],
         request: str | None,
         wanted: dict[str, str],
+        limits: Sequence[Limit] = (),
     ) -> TaskGrant | None:
         """One claim inside the transaction `tx`: the grant, or None."""
         if not states and request is None:
@@ -911,7 +923,11 @@ class Engine:
                     return grant
             except _OtherLabels:
                 return None  # the request id is a claim of other labels: no grant, no new task
-        claimed = tx.claim_task(supervisor, claimer, states, wanted) if states else None
+        claimed = (
+            tx.claim_task(supervisor, claimer, states, wanted, limits, self.scope_keys)
+            if states
+            else None
+        )
         task = None if claimed is None else claimed[0]
         if request is not None:
             tx.remember_claim(supervisor, request, task)

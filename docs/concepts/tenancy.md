@@ -80,7 +80,35 @@ plane = ControlPlane(graph, database=url, authorize=own_device, holder_of=device
 - Your queue: `answer(plane, call, caller=...)`.
 - Your own code: the keyword `caller` of each `ControlPlane` method.
 
-**Entitlements.** `plane.count_claimed(labels)` counts the tasks claimed now for those labels. Your authorizer can use it, for example to allow about 3 tasks at a time on a plan. `plane.count_holder(holder, labels)` counts the tasks of one holder in the same way. It is a soft limit: two claims at the same moment can both see 2, and both claim.
+**Entitlements.** `plane.count_claimed(labels)` counts the tasks claimed now for those labels. Your authorizer can use it, for example to allow about 3 tasks at a time on a plan. `plane.count_holder(holder, labels)` counts the tasks of one holder in the same way. It is a soft limit: two claims at the same moment can both see 2, and both claim. For a limit that is never exceeded, use capacity.
+
+## Capacity
+
+**Hard capacity.** `ControlPlane(..., capacity=fn)` calls `fn(caller, labels)` for each claim. It returns a list of `Limit`, exported from `stateous`. The claim takes a task only if every limit that matches it stays at or below its `max`. Two claims at the same moment never exceed `max`, on one plane or on replicas over one database.
+
+| Field | What it means |
+|---|---|
+| `key` | 1 to 256 characters. Limits with the same key share one count, for example `"sub:ACME"`. |
+| `max` | The most tasks counted at once. An integer, 0 or more. |
+| `labels` | Count only tasks whose token has these labels. Default `{}`. |
+| `states` | Count only these claim names: a state, `<workflow>/<state>` or `@event:<name>`. Default None: all. |
+| `per_holder` | Count only the tasks of the claim's holder. Default False. |
+| `counting` | `claimed` counts claimed tasks. `held` counts claimed, waiting and reserved tasks. Default `claimed`. |
+
+- Limits that share a key must have the same `labels`, `states`, `per_holder` and `counting`. Else the claim fails with `invalid_argument` (422), and changes nothing.
+- A task that already counts adds 0. For example, a task reserved for this holder under `held`. A task that waits for a lock adds 0.
+- When a limit holds back every task, the claim answers as if nothing were queued: 204, or it keeps waiting with `wait`. History records nothing. A claim tries the next task in claim order.
+- A count never spans planes. It is kept for each plane namespace.
+- `count_claimed` stays a soft count, for reads.
+
+```python
+def capacity(caller, labels):
+    """At most 3 tasks at once for a subscription."""
+    return [Limit(f"sub:{labels['tenant']}", 3, labels={"tenant": labels["tenant"]})]
+
+
+plane = ControlPlane(graph, database=url, capacity=capacity)
+```
 
 ## Example
 

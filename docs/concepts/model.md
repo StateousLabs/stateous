@@ -88,6 +88,10 @@ One token at a time per key, in the states that hold it: `flow.lock(name, key)` 
 
 Whether a holder is still there. Its **contact** is the time of its last call. After `quiet_after` with no contact, the token gets `holder_quiet`. When the holder returns, it gets `holder_back`. See [Holders](holders.md#presence-is-the-holder-still-there).
 
+### capacity
+
+A hard limit on how many tasks count at once: `ControlPlane(capacity=fn)` gives a `Limit` for each claim. A claim never takes a task that would pass the `max`. See [Tenancy](tenancy.md#capacity).
+
 ### visit
 
 One stay of a token in one state. The first time that a token enters a state is visit 1, the next time is visit 2. A routine reads it as `ctx.visit`. The history shows it, for example `entered coding (visit 2)`.

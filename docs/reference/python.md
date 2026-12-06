@@ -183,6 +183,12 @@ A four-parameter authorizer gets a `Target`. It names the token, its state, the 
 
 ::: stateous.control.access.HolderOf
 
+`capacity` gives the limits of each claim: hard capacity that is never exceeded. See [Tenancy](../concepts/tenancy.md#capacity).
+
+::: stateous.Limit
+
+::: stateous.control.capacity.Capacity
+
 ::: stateous.NoticesOff
 
 These errors come from the database, when a control plane opens.

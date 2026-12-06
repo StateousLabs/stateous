@@ -190,7 +190,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 2. The control plane works out the holder of the call: the supervisor name, or what `holder_of` returns. A bad holder id is refused before anything changes.
 3. Whatever the claim gets, even no task, it makes now the holder's last contact.
 4. If the id repeats the supervisor's last claim, and its holder still holds that attempt, the control plane gives the same task again. It renews the lease.
-5. Else it looks at 20 tasks of these states whose tokens are active. It takes those reserved for the claim's holder first, then the queued ones, collector tasks included. Each group is oldest first. A task reserved for another holder is never a candidate. On Postgres, it skips a task whose token is locked by a different request.
+5. Else, if the plane has `capacity`, it asks for the limits of this claim. Limits of one key that disagree are `invalid_argument`. It takes a **capacity lock** for each limit key, in sorted order, before any token lock. The order of locks in one claim: the `claims` row, the capacity locks, then the token try-locks. No other call takes a capacity lock. Then it looks at 20 tasks of these states whose tokens are active. It takes those reserved for the claim's holder first, then the queued ones, collector tasks included. Each group is oldest first. A task reserved for another holder is never a candidate. On Postgres, it skips a task whose token is locked by a different request. It counts the tasks of each limit that matches a task. If the task would pass `max`, it skips it and tries the next one. A task that already counts adds 0.
 6. It deletes each row of `released_holders` for the holder whose labels are all in the claim's labels. It marks the task `claimed`, and records its holder and the time. A reserved task loses its reservation. It adds 1 to its attempt, and sets a lease of 2 minutes. For a state task whose state has a `run_limit`, it sets a timer of kind `run_limit` for this attempt, with `holder` and `attempt`.
 7. It keeps the request id and the task in the table `claims`.
 8. It answers the grant: the task, with the token's context, the routine's memory and `reserved`.
@@ -207,7 +207,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 | On | Emitted |
 |---|---|
 | a task | Ledger: `task_claimed` (`task`, `supervisor`, `holder`, `attempt`, `reserved`). HTTP 200 with the grant. Log: `task 2: testing of TICKET-1, attempt 1`. |
-| no task | The control plane waits up to `wait` seconds for a ready task, then claims again. HTTP 204 if there is still none. The supervisor claims again. |
+| no task | The control plane waits up to `wait` seconds for a ready task, then claims again. HTTP 204 if there is still none, also when limits hold back every task. No ledger entry. The supervisor claims again. |
 | the same request again | HTTP 200 with the same grant. No new ledger entry. |
 | a bad body | HTTP 422, `invalid_argument` or `invalid_body`, for example for a supervisor name of more than 256 characters. Log: `the control plane refused a claim: ...`. |
 | no answer | Log: `... trying again in 1s`, then 2, 4, 8, 16 and 30 seconds. The same request id. |
@@ -216,7 +216,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 
 | | Fields |
 |---|---|
-| In | `supervisor`, `states` (a child's state is `<workflow>/<state>`, a collector task is `@event:<name>`), `request`. |
+| In | `supervisor`, `states` (a child's state is `<workflow>/<state>`, a collector task is `@event:<name>`), `request`. The limits from `capacity`: `key`, `max`, `labels`, `states`, `per_holder`, `counting`. |
 | Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`), `reserved`, and for a collector task `kind`, `event` and `payload`. `holders.last_contact`. `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. `timers`: a row of kind `run_limit`, for a state with a run limit. `released_holders`: the rows of the holder for these labels are deleted. |
 
 ## Heartbeat

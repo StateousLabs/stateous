@@ -163,6 +163,8 @@ A supervisor uses these routes. A person or a program can also report the outcom
 
 Take a task of the states that the supervisor serves: first one reserved for the claim's holder, then the oldest queued one. A task reserved for another holder is never taken.
 
+With `capacity` on the control plane, a task that a limit holds back is skipped. If no task can be taken, the answer is 204 as for an empty queue. A limit that is malformed, or that disagrees with another of the same key, is 422 `invalid_argument`. See [Tenancy](../concepts/tenancy.md#capacity).
+
 | Body field | Meaning |
 |---|---|
 | `supervisor` | The supervisor's name: 1 to 256 characters. Required. |

@@ -16,7 +16,7 @@ import socket
 import threading
 import time
 import uuid
-from collections.abc import Callable, Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
@@ -44,6 +44,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from stateous.control.capacity import Limit, capacity_lock_name
 from stateous.control.scope import digest_of, public_id
 from stateous.control.store import tables
 from stateous.control.store.errors import DatabaseHeld, SchemaNotReady
@@ -1245,13 +1246,22 @@ class Transaction:
         holder: str,
         states: Collection[str],
         labels: dict[str, str] | None = None,
+        limits: Sequence[Limit] = (),
+        scope_keys: Sequence[str] = (),
     ) -> tuple[tables.Task, bool] | None:
         """Claim a task of one of `states` whose token is active and not busy: first
         one reserved for `holder`, then an open one, the oldest first. `<state>` names a
         state of the main workflow; `<workflow>/<state>` names a state of a child
         workflow; `@event:<name>` (`<workflow>/@event:<name>`) names a collector task.
         A task reserved for another holder is never taken. Two supervisors
-        never take the same task. The bool: the task was reserved before this claim."""
+        never take the same task. The bool: the task was reserved before this claim.
+
+        With `limits`: the capacity locks come first, in sorted order, before any token
+        lock; then a task is taken only if every limit that matches it stays at or
+        below its `max`. A task held back by a limit is skipped, and the next one in
+        claim order is tried. `scope_keys` are the plane's, for the lock names."""
+        for name in sorted({capacity_lock_name(limit, scope_keys) for limit in limits}):
+            self.capacity_lock(name)
         candidates = self._session.execute(
             select(tables.Task.id, tables.Task.token)
             .join(tables.Token, tables.Token.token == tables.Task.token)
@@ -1273,18 +1283,17 @@ class Transaction:
         for task_id, token in candidates:
             if not self.lock_token(token, wait=False):
                 continue  # its token is busy; the task is there next time
-            task = self._session.get(tables.Task, task_id, populate_existing=True)
-            row = self._session.get(tables.Token, token, populate_existing=True)
-            if (
-                task is None
-                or row is None
-                or row.status != "active"
-                or not (
-                    task.status == "queued"
-                    or (task.status == "reserved" and task.reserved_for == holder)
-                )
-            ):
+            if (found := self._reread(task_id, token, holder)) is None:
                 continue  # it changed after the first read
+            task, row = found
+            name = claim_name(row, task)
+            if any(
+                self.count_limit(limit, holder) + (0 if counted(limit, task, holder) else 1)
+                > limit.max
+                for limit in limits
+                if limit.matches(name, row.labels)
+            ):
+                continue  # held back by a limit: try the next one
             reserved = task.status == "reserved"
             task.status, task.claimed_by = "claimed", supervisor
             task.holder, task.claimed_at = holder, self.now
@@ -1292,6 +1301,69 @@ class Transaction:
             task.attempt += 1
             return task, reserved
         return None
+
+    def _reread(
+        self, task_id: int, token: str, holder: str
+    ) -> tuple[tables.Task, tables.Token] | None:
+        """The task and its token, read again under the token's lock; None when the
+        task can no longer be claimed by `holder`."""
+        task = self._session.get(tables.Task, task_id, populate_existing=True)
+        row = self._session.get(tables.Token, token, populate_existing=True)
+        if (
+            task is None
+            or row is None
+            or row.status != "active"
+            or not (
+                task.status == "queued"
+                or (task.status == "reserved" and task.reserved_for == holder)
+            )
+        ):
+            return None
+        return task, row
+
+    def capacity_lock(self, name: str) -> None:
+        """Postgres: take the lock of one limit until this transaction ends, by a
+        transaction-scoped advisory lock on the namespace and `name`. Take several in
+        sorted order, before any token lock. SQLite: nothing (one writer)."""
+        if not self._locks:
+            return
+        self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": lock_key(self._namespace, name)},
+        )
+
+    def count_limit(self, limit: Limit, holder: str) -> int:
+        """How many tasks `limit` counts now: those whose token has its labels and whose
+        claim name is one of its states, in status `claimed` (`held`: also `waiting` and
+        `reserved`); with `per_holder`, only those of `holder`. A collector task is
+        counted by `@event:` and its event, as a claim names it."""
+        task = tables.Task
+        counts: ColumnElement[bool] = task.status == "claimed"
+        if limit.counting == "held":
+            counts = task.status.in_(("claimed", "waiting"))
+        if limit.per_holder:
+            counts = and_(counts, task.holder == holder)
+        if limit.counting == "held":
+            reserved = task.status == "reserved"
+            if limit.per_holder:
+                reserved = and_(reserved, task.reserved_for == holder)
+            counts = or_(counts, reserved)
+        mine = counts
+        query = (
+            select(func.count())
+            .select_from(tables.Task)
+            .join(tables.Token, tables.Token.token == tables.Task.token)
+            .where(mine, *with_labels(dict(limit.labels)))
+        )
+        if limit.states is not None:
+            names = list(limit.states)
+            query = query.where(
+                or_(
+                    and_(tables.Task.kind == "state", _served(names)),
+                    and_(tables.Task.kind == "collect", _served_events(names)),
+                )
+            )
+        return self._session.scalar(query) or 0
 
     # ── locks ───────────────────────────────────────────────────────────
 
@@ -1868,6 +1940,19 @@ def _by_workflow(
         own = tables.Token.workflow.is_(None) if not workflow else tables.Token.workflow == workflow
         found.append(and_(own, column.in_(sorted(names))))
     return or_(*found) if found else false()
+
+
+def claim_name(row: tables.Token, task: tables.Task) -> str:
+    """The name that a claim gives the task: its state (`<workflow>/<state>` for a child
+    token), or `@event:<name>` for a collector task."""
+    name = task.state if task.kind == "state" else f"{EVENT_CLAIM}{task.event}"
+    return f"{row.workflow}/{name}" if row.workflow else name
+
+
+def counted(limit: Limit, task: tables.Task, holder: str) -> bool:
+    """Whether `task` already counts for `limit`: a task reserved for `holder` under
+    `held` counting. Taking it adds 0."""
+    return limit.counting == "held" and task.status == "reserved" and task.reserved_for == holder
 
 
 def _served(states: Collection[str]) -> ColumnElement[bool]:
