@@ -73,12 +73,15 @@ def migrate(
                 f"this database was made by another version of Stateous (schema {current}); "
                 "use that version, or start a new database"
             )
+        if current != newest:
+            # A database that is behind lacks the tables of the newer revisions: the
+            # upgrade makes them, and the check below runs after it.
+            command.upgrade(_config(location, connection, namespace), "head")
+            present = set(inspect(connection).get_table_names(schema=namespace))
         if missing := sorted(_ours() - present):
             raise ForeignDatabase(
                 f"this database has no {', '.join(missing)} table; start a new database"
             )
-        if current != newest:
-            command.upgrade(_config(location, connection, namespace), "head")
 
 
 def is_current(engine: Engine, *, namespace: str | None = None) -> bool:

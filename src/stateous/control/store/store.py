@@ -1320,9 +1320,10 @@ class Transaction:
 
     def purge(self, tokens: Collection[str], *, family: str) -> None:
         """Delete every row that names one of `tokens`, in each table: the ledger, the
-        tasks, the timers, the memory, the labels, the start keys and the tokens. The
-        notices of `family`, the top token of them all, go too, except those that a
-        deliverer holds now and deletes itself. Call it under the family's lock.
+        tasks, the timers, the memory, the labels, the start keys, the quiet marks, the
+        lock queue, the locks and the tokens. The notices of `family`, the top token of
+        them all, go too, except those that a deliverer holds now and deletes itself. Call it
+        under the family's lock.
 
         It never waits for a row of `claims` (see the lock order above). A
         supervisor's last claim can keep the id of a purged task: an id is never
@@ -1333,6 +1334,7 @@ class Transaction:
             for table in (
                 tables.LedgerEntry, tables.Task, tables.Timer, tables.Memory,
                 tables.TokenLabel, tables.StartKey, tables.Token,
+                tables.QuietMark, tables.LockWait, tables.Lock,
             ):  # fmt: skip
                 self._session.execute(
                     delete(table)

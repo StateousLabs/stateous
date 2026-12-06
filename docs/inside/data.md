@@ -18,6 +18,12 @@ erDiagram
     tasks |o--o| claims : "task_id, the last claim"
     tokens ||--o{ notices : "token, changes for your handler"
     tokens ||--o{ token_labels : "token, its labels as rows"
+    tasks }o--o| holders : "holder, who holds the task"
+    holders ||--o{ quiet_marks : "holder, tokens told it is quiet"
+    tokens ||--o{ quiet_marks : "token"
+    tokens ||--o| locks : "token, the lock it holds"
+    tokens ||--o{ lock_queue : "token, the locks it waits for"
+    holders ||--o{ released_holders : "holder, released by release_all"
 
     tokens {
         string token PK
@@ -53,6 +59,43 @@ erDiagram
         string claimed_by
         datetime lease_until
         datetime queued_at
+        string holder
+        datetime claimed_at
+        string reserved_for
+        int failures
+        string kind
+        string event
+        json payload
+    }
+    holders {
+        string holder PK
+        datetime last_contact
+    }
+    quiet_marks {
+        string holder PK
+        string token PK
+        datetime since
+    }
+    locks {
+        string scope PK
+        string name PK
+        string key PK
+        string token
+        datetime since
+    }
+    lock_queue {
+        int id PK
+        string scope
+        string name
+        string key
+        string token
+        datetime at
+    }
+    released_holders {
+        int id PK
+        string holder
+        json labels
+        datetime at
     }
     timers {
         int id PK
@@ -121,11 +164,16 @@ erDiagram
 |---|---|---|
 | `ledger` | The history of each token. One row for each change, numbered by `seq` for each token. A row is never changed. Only a purge deletes it. `key` holds the idempotency key of an event from outside. | All workflows that change a token. Purge. |
 | `tokens` | Where each token is now: its state, its status, its visit of the state, and its context. A child token has `parent` and `workflow`. | Start a token, Fire an event, Report an outcome, Timer fires, Lease expiry, Pause and resume, Cancel, Join, Purge. |
-| `tasks` | One row each time a token enters a state that is not parallel. `attempt` counts the claims. `lease_until` is set while a supervisor holds the task. An id is never given again, also on SQLite (`AUTOINCREMENT`), so a late report of a purged task cannot reach a new task. | Start a token, Fire an event, Claim a task, Heartbeat, Report an outcome, Lease expiry, Timer fires, Cancel, Join, Purge. |
-| `timers` | The timeout of a state (`kind` is `timeout`), and the timers of routines (`kind` is `timer`). | Start a token, Fire an event, Report an outcome, Lease expiry, Timer fires, Pause and resume, Cancel, Join, Purge. |
+| `tasks` | One row each time a token enters a state that is not parallel. `attempt` counts the claims. `lease_until` is set while a supervisor holds the task. An id is never given again, also on SQLite (`AUTOINCREMENT`), so a late report of a purged task cannot reach a new task. `holder` names who holds the task, and stays when the task is done. `claimed_at` is the start of the current claim. `reserved_for` names the only holder that may claim a reserved task. `failures` counts the failed attempts. `kind` is `state`, or `collect` for a task that collects an event, with its `event` and `payload`. | Start a token, Fire an event, Claim a task, Heartbeat, Report an outcome, Lease expiry, Timer fires, Cancel, Join, Purge. |
+| `timers` | The timeout of a state (`kind` is `timeout`), the timers of routines (`kind` is `timer`), the run limit of a state (`run_limit`), and the planned release of a holder (`release`). | Start a token, Fire an event, Report an outcome, Lease expiry, Timer fires, Pause and resume, Cancel, Join, Purge. |
 | `replicas` | One row for each control plane that serves the namespace as a replica (`exclusive=False`). Its clock renews `seen`; a row older than 30 seconds has lapsed. | Serve, and its clock. |
 | `start_keys` | The idempotency key of a start with no id, in its scope, and the token that it made. A retry with the same key gets that token. | Start a token, Purge. |
 | `token_labels` | One row for each label of a token, so a claim or a list can filter by labels. `tokens.labels` has the same labels. | Start a token, Join (a child copies its parent's labels), Purge. |
+| `holders` | One row for each holder, for all scopes. `last_contact` is the last time its supervisor made contact. | Claim a task, Heartbeat. |
+| `quiet_marks` | One row for each token that was told that its holder is quiet, in the current absence. It is deleted when the holder is back. | Lease expiry, Claim a task, Purge. |
+| `locks` | The token that holds each lock, by scope, name and key. | Fire an event, Report an outcome, Purge. |
+| `lock_queue` | The tokens that wait for a lock, in the order of `id`. | Fire an event, Report an outcome, Purge. |
+| `released_holders` | One row for each holder and set of labels that `release_all` released. The holder's next claim in that scope deletes it. | Release, Claim a task. |
 | `memory` | The routine's memory: one key and its value, for one token and one state. The rows of a token are deleted when it ends. | Report an outcome (memory writes), and the end of a token. Purge. |
 | `claims` | The last claim of each supervisor: the request id, and the task and attempt that it got. An empty `task_id` means that the claim got no task. After a purge, `task_id` can name a task that is gone: a repeat of the claim finds no task, and is a new claim. | Claim a task. |
 | `control_plane` | One row. The structure and the checksum of the graph on record, and the control plane that holds the database now. `notices` says if each change also writes a notice. | Serve, and its clock. |
@@ -141,9 +189,10 @@ Times are in UTC, without a time zone. `stateous token show` prints them in loca
 | Table | Column | Values |
 |---|---|---|
 | `tokens` | `status` | `active`, `paused`, `completed`, `failed`, `cancelled` |
-| `tasks` | `status` | `queued`, `claimed`, `waiting`, `done`, `failed`, `cancelled` |
+| `tasks` | `status` | `queued`, `claimed`, `waiting`, `reserved`, `lock_wait`, `done`, `failed`, `cancelled` |
+| `tasks` | `kind` | `state`, `collect` |
 | `timers` | `status` | `pending`, `fired`, `cancelled` |
-| `timers` | `kind` | `timeout`, `timer` |
+| `timers` | `kind` | `timeout`, `timer`, `run_limit`, `release` |
 
 ## The outbox
 
@@ -227,7 +276,7 @@ A completed token keeps the state that it came from. `END` is never a value of `
 | 1 | ORDER-1 | draft | 1 | done | 1 | build-box-1 | | 2026-10-16 20:48:44.845389 |
 | 2 | ORDER-1 | review | 1 | done | 1 | build-box-1 | | 2026-10-16 20:48:45.575304 |
 
-The lease is cleared when a task is done.
+The lease is cleared when a task is done. The table also has the columns `holder`, `claimed_at`, `reserved_for`, `failures`, `kind`, `event` and `payload`, which the run did not print.
 
 ### `timers` and `memory`
 
@@ -249,7 +298,7 @@ The supervisor claims again each second when it gets no task. So its last claim 
 
 | version_num |
 |---|
-| 0002 |
+| 0003 |
 
 `structure` and `checksum` are equal here, because no state has `timeout=` or `retries=`. `serving` names the control plane as `host:pid:id`. The clock writes `since` again about each 10 seconds.
 

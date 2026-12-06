@@ -33,6 +33,11 @@ TABLES = [
     "timers",
     "memory",
     "claims",
+    "holders",
+    "quiet_marks",
+    "locks",
+    "lock_queue",
+    "released_holders",
     "control_plane",
     "stateous_version",
 ]

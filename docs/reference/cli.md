@@ -110,7 +110,7 @@ See [Use Postgres](../how-to/use-postgres.md) for `--db`, and [Change a workflow
 stateous migrate [--db URL] [--namespace NAME] [--notices | --no-notices]
 ```
 
-It makes or updates the tables of a workflow's database, and then stops. Run it in a deploy, before your service starts a `ControlPlane`. It prints one line, for example `migrated sqlite:///stateous.db to 0002; notices off`.
+It makes or updates the tables of a workflow's database, and then stops. Run it in a deploy, before your service starts a `ControlPlane`. It prints one line, for example `migrated sqlite:///stateous.db to 0003; notices off`.
 
 | Argument or option | Meaning |
 |---|---|
