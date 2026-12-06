@@ -34,6 +34,14 @@ class done(Occurrence[None]):  # noqa: N801
     name = "done"
 
 
+class Answer(BaseModel):
+    text: str
+
+
+class answer_noted(Occurrence[Answer]):  # noqa: N801
+    name = "answer_noted"
+
+
 TRIAGE = StateRef("triage", emits=(scored,))
 CODING = StateRef("coding", emits=(done,))
 
@@ -200,6 +208,30 @@ def grant(
         context={"repo": "acme/api"},
         memory=memory or {},
         entered_by=None,
+    )
+
+
+def collector_grant(
+    task: int,
+    event: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    token: str = "T-1",
+    state: str | None = None,
+) -> TaskGrant:
+    """The grant of a collector task: `state` is its claim name, `@event:<event>`."""
+    return TaskGrant(
+        task=task,
+        token=token,
+        state=state or f"@event:{event}",
+        visit=1,
+        attempt=1,
+        context={"repo": "acme/api"},
+        memory={},
+        entered_by=None,
+        kind="collect",
+        event=event,
+        payload=payload,
     )
 
 

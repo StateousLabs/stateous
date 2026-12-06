@@ -22,9 +22,11 @@ A parallel state with `into=` keeps the data of its join in the context, as `Bra
 
 ## Write a routine
 
-A routine is a function in the supervisor's folder. `@on_state` marks it, `ctx` is its `Context`, and it returns an `Occurrence`. The generated `contract.py` gives the `StateRef` of each state. See [Write a routine](../how-to/write-a-routine.md).
+A routine is a function in the supervisor's folder. `@on_state` marks it, `@on_event` marks the collector of an event, `ctx` is its `Context`, and it returns an `Occurrence`. The generated `contract.py` gives the `StateRef` of each state. See [Write a routine](../how-to/write-a-routine.md).
 
 ::: stateous.on_state
+
+::: stateous.on_event
 
 ::: stateous.Context
     options:

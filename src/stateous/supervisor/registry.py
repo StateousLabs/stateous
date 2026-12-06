@@ -13,10 +13,17 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from stateous.model.contract import StateRef, implementation_of
+from stateous.model.contract import (
+    StateRef,
+    claim_name,
+    collected_event,
+    implementation_of,
+)
+from stateous.model.events import Occurrence
 
 Routine = Callable[..., Any]
-"""A function marked `@on_state`: `def` or `async def`, it takes `ctx`."""
+"""A function marked `@on_state` (it takes `ctx`) or `@on_event` (it takes `ctx` and
+the event's payload): `def` or `async def`."""
 
 
 class RegistryError(ValueError):
@@ -30,10 +37,18 @@ class Registry:
     states: dict[str, StateRef[Any]] = field(default_factory=dict[str, StateRef[Any]])
     """The contract's `StateRef` of each state, by state name."""
 
+    collectors: dict[str, Routine] = field(default_factory=dict[str, Routine])
+    """The collector of each event, by claim name (`@event:<name>`)."""
+    events: dict[str, type[Occurrence[Any]]] = field(
+        default_factory=dict[str, type[Occurrence[Any]]]
+    )
+    """The contract's event class of each collector, by claim name."""
+
     @property
     def served(self) -> list[str]:
-        """The states this registry has routines for."""
-        return list(self.routines)
+        """The claim names this registry has routines and collectors for: the states,
+        then `@event:<name>` for each collected event."""
+        return [*self.routines, *self.collectors]
 
     @classmethod
     def from_modules(cls, modules: Iterable[ModuleType]) -> Registry:
@@ -41,11 +56,17 @@ class Registry:
         seen: set[int] = set()
         for module in modules:
             for value in vars(module).values():
-                state = implementation_of(value) if callable(value) else None
-                if state is None or id(value) in seen:
+                if not callable(value) or id(value) in seen:
+                    continue
+                state = implementation_of(value)
+                event = collected_event(value)
+                if state is None and event is None:
                     continue
                 seen.add(id(value))
-                registry._add(state, value)
+                if state is not None:
+                    registry._add(state, value)
+                if event is not None:
+                    registry._add_collector(event, value)
         return registry
 
     @classmethod
@@ -70,12 +91,20 @@ class Registry:
 
     def _add(self, state: StateRef[Any], routine: Routine) -> None:
         if state.name in self.routines:
-            first = _where(self.routines[state.name])
-            raise RegistryError(f"{state.name!r} has two routines: {first} and {_where(routine)}")
+            first = where_of(self.routines[state.name])
+            raise RegistryError(f"{state.name!r} has two routines: {first} and {where_of(routine)}")
         self.routines[state.name] = routine
         self.states[state.name] = state
 
+    def _add_collector(self, event: type[Occurrence[Any]], routine: Routine) -> None:
+        claim = claim_name(event)
+        if claim in self.collectors:
+            first = where_of(self.collectors[claim])
+            raise RegistryError(f"{claim!r} has two collectors: {first} and {where_of(routine)}")
+        self.collectors[claim] = routine
+        self.events[claim] = event
 
-def _where(routine: Routine) -> str:
+
+def where_of(routine: Routine) -> str:
     name = getattr(routine, "__qualname__", None) or repr(routine)
     return f"{getattr(routine, '__module__', '?')}.{name}"

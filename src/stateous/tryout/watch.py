@@ -129,4 +129,4 @@ def _outcome_text(outcome: Outcome) -> str:
         return f"event {outcome.event}"
     if outcome.kind == "failed":
         return f"failed: {outcome.error}"
-    return "waiting"
+    return "done" if outcome.kind == "done" else "waiting"

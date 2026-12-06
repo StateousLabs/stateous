@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from stateous.client import Client
 from stateous.model.branches import Branch, Branches
 from stateous.model.context import Context
-from stateous.model.contract import OutcomeError, StateRef, on_state
+from stateous.model.contract import OutcomeError, StateRef, on_event, on_state
 from stateous.model.events import Occurrence
 from stateous.model.workflow import END, START, Workflow
 
@@ -154,6 +154,7 @@ __all__ = [
     "TokenNotActive",
     "TokenNotFound",
     "Workflow",
+    "on_event",
     "on_state",
     "supervise",
 ]

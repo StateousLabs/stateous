@@ -13,15 +13,18 @@ from typing import Any
 import pytest
 
 from stateous.model.context import Context
-from stateous.model.contract import on_state
+from stateous.model.contract import on_event, on_state
 from stateous.model.wire import Outcome, Schedule
-from stateous.supervisor.supervisor import outcome_of
+from stateous.supervisor.supervisor import collector_outcome, outcome_of
 
 from .fakes import (
     CODING,
     TRIAGE,
+    Answer,
     FakeApi,
     Verdict,
+    answer_noted,
+    collector_grant,
     done,
     grant,
     make,
@@ -465,3 +468,106 @@ def test_a_signal_before_run_stops_it_at_once_without_a_claim() -> None:
 
     assert asyncio.run(supervisor.run()) == 0
     assert api.claims() == 0
+
+
+# ── collectors ──────────────────────────────────────────────────────────────
+
+
+def test_none_from_a_collector_is_reported_as_done_with_the_writes_and_timers() -> None:
+    ctx = context()
+    ctx["note"] = "kept"
+    ctx.schedule(done, after="10m")
+
+    outcome = collector_outcome(None, ctx)
+
+    assert outcome == Outcome(
+        kind="done",
+        context={"note": "kept"},
+        schedules=(Schedule(event="done", payload=None, after="10m"),),
+    )
+
+
+@pytest.mark.parametrize("value", [done(), "kept", 3])
+def test_a_collector_that_returns_something_fails_the_attempt(value: object) -> None:
+    outcome = collector_outcome(value, context())
+
+    assert outcome.kind == "failed"
+    assert outcome.error is not None
+    assert "returned" in outcome.error
+    assert "returns None" in outcome.error
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_a_collector_gets_ctx_and_the_payload_model_and_reports_done(is_async: bool) -> None:
+    seen: list[tuple[Any, ...]] = []
+
+    def keep(ctx: Context[Any], payload: Answer) -> None:
+        seen.append((ctx.task, dict(ctx.memory), type(payload), payload.text))
+        ctx["last_answer"] = payload.text
+
+    async def keep_async(ctx: Context[Any], payload: Answer) -> None:
+        keep(ctx, payload)
+
+    routine = on_event(answer_noted)(keep_async if is_async else keep)
+    api = FakeApi(collector_grant(5, "answer_noted", {"text": "42"}))
+
+    code = asyncio.run(run_until(make(api, routine), api.reported, 5))
+
+    assert code == 0
+    assert seen == [(5, {}, Answer, "42")]
+    assert api.reports[5] == Outcome(kind="done", context={"last_answer": "42"})
+    assert api.called("claim", "box-1", ("@event:answer_noted",))
+
+
+def test_a_collector_that_returns_an_event_reports_a_failed_attempt() -> None:
+    @on_event(answer_noted)
+    def keep(ctx: Context[Any], payload: Answer) -> Any:
+        return done()
+
+    api = FakeApi(collector_grant(5, "answer_noted", {"text": "42"}))
+
+    asyncio.run(run_until(make(api, keep), api.reported, 5))
+
+    assert api.reports[5].kind == "failed"
+    assert api.reports[5].error == (
+        "the collector of 'answer_noted' returned 'done'; a collector returns None"
+    )
+
+
+def test_a_collector_whose_payload_does_not_fit_fails_the_attempt() -> None:
+    @on_event(answer_noted)
+    def keep(ctx: Context[Any], payload: Answer) -> None:
+        return None
+
+    api = FakeApi(collector_grant(5, "answer_noted", {"text": 4}))
+
+    asyncio.run(run_until(make(api, keep), api.reported, 5))
+
+    assert api.reports[5].kind == "failed"
+    assert "ValidationError" in (api.reports[5].error or "")
+
+
+def test_a_collector_task_the_supervisor_has_no_handler_for_fails() -> None:
+    @on_state(CODING)
+    def code(ctx: Context[Any]) -> None:
+        return None
+
+    api = FakeApi(collector_grant(5, "answer_noted", {"text": "42"}))
+
+    asyncio.run(run_until(make(api, code), api.reported, 5))
+
+    assert api.reports[5] == Outcome(
+        kind="failed", error="this supervisor has no routine for '@event:answer_noted'"
+    )
+
+
+def test_a_state_task_is_not_given_to_a_collector_of_the_same_name() -> None:
+    @on_event(answer_noted)
+    def keep(ctx: Context[Any], payload: Answer) -> None:
+        return None
+
+    api = FakeApi(grant(5, "@event:answer_noted"))  # a state task cannot have this name
+
+    asyncio.run(run_until(make(api, keep), api.reported, 5))
+
+    assert api.reports[5].kind == "failed"

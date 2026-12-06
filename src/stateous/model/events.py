@@ -24,6 +24,9 @@ class Occurrence(Generic[P]):
 
     name: ClassVar[str]
     """The event's name. Each subclass sets it."""
+    workflow: ClassVar[str | None] = None
+    """The child workflow that declares the event, or None for the main workflow. The
+    generated contract sets it on the events of a child workflow."""
     payload: P
     """The payload, or None for an event without a payload."""
 

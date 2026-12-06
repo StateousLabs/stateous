@@ -207,27 +207,32 @@ def init_supervisor(
 ) -> None:
     """Write a supervisor's folder, from a control plane, a graph file or a flow.py.
 
-    It writes contract.py, a stub for each state with a routine (of each workflow),
-    stateous.yaml and pyproject.toml. Run it again to update contract.py. With a
-    graph file or a flow.py, stateous.yaml gets http://127.0.0.1:8080."""
+    It writes contract.py, a stub for each state with a routine (of each workflow) and
+    for each collected event, stateous.yaml and pyproject.toml. Run it again to update
+    contract.py. With a graph file or a flow.py, stateous.yaml gets http://127.0.0.1:8080."""
     from stateous.cli.project_file import write_pyproject
     from stateous.compiler.codegen import (
         CodegenError,
+        collector_names,
+        generate_collector_stub,
         generate_contract,
         generate_stub,
         routine_states,
     )
+    from stateous.model.contract import EVENT_PREFIX
     from stateous.supervisor.folder import write_folder
 
     checkout = _checkout(stateous_path)
     url, document = _workflow_of(source)
 
     def stub(state: str) -> str:
+        if EVENT_PREFIX in state:
+            return generate_collector_stub(document, state)
         return generate_stub(document, state)
 
     try:
         contract = generate_contract(document)
-        states = routine_states(document)
+        states = [*routine_states(document), *collector_names(document)]
     except CodegenError as error:
         exit_with(f"cannot write a contract for the workflow of {source}: {error}")
     try:

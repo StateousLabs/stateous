@@ -26,6 +26,8 @@ stateous init supervisor http://cp.internal:8080 sdlc-supervisor
 
 A folder can implement only some of the states. Remove the stubs of the states that a different supervisor serves. The supervisor claims only the tasks of the states that have a routine in its folder.
 
+`init` also writes a stub for each collected event, for example `collect_answer_noted.py`. The supervisor claims the collector tasks of the events that have an `@on_event` handler. It lists them as `@event:<name>`, and `<workflow>/@event:<name>` for a child workflow. See [The event collector](../concepts/collector.md).
+
 ## 3. Set `stateous.yaml`
 
 Edit the file that `init` wrote. For example:
@@ -67,7 +69,8 @@ The supervisor logs to stderr:
 `stateous supervise` does not start in these cases:
 
 - `contract.py` is for a different graph. Run `stateous init supervisor` again.
-- The folder has no routine, or two routines for one state.
+- The folder has no routine, or two routines for one state, or two collectors for one event.
+- The folder has an `@on_event` for an event that `contract.py` does not collect.
 - A file of the folder cannot be imported.
 - Another supervisor runs on the same folder. Two supervisors cannot share one outbox.
 

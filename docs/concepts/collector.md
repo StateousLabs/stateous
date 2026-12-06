@@ -44,6 +44,7 @@ flow.collect("holder_quiet", retries=2)
 - A collector task is never reserved. It has no holder rules and no `on_silence`.
 - The claim does not start the state's run limit.
 - A supervisor serves it with an `@on_event` handler, which returns `None`. See [Run supervisors](../how-to/run-supervisors.md).
+- The contract lists the claim names in `__collected__`. `stateous init supervisor` writes a stub for each one. The supervisor does not start with an `@on_event` for an event that `__collected__` lacks.
 
 **Report it.** The handler's report is the outcome `done`. It carries context changes and timers like any report.
 
@@ -73,6 +74,22 @@ flow.collect("holder_quiet")
 ```
 
 `POST /tokens/T-1/events/answer_noted` now records `event_collected`. A supervisor claims `@event:answer_noted`, and reports `done` with the context change.
+
+The supervisor's routine is an `@on_event` handler. It takes `ctx` and the event's payload, and it returns `None`:
+
+```python
+# ticket-supervisor/collect_answer_noted.py
+from stateous import on_event
+
+from contract import Answer, TicketContext, events
+
+
+@on_event(events.answer_noted)
+async def keep_answer(ctx: TicketContext, payload: Answer) -> None:
+    ctx["last_answer"] = payload.text
+```
+
+The supervisor reports `done` with the context change. A handler that returns an event is a failed attempt. A handler for `holder_quiet` takes the model `HolderQuiet`, which the contract has when the workflow uses that event.
 
 ## Guarantees
 

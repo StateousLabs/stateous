@@ -89,6 +89,7 @@ def test_a_heartbeat_counts_as_a_change() -> None:
     [
         (Outcome("event", event="done", attempt=2), "event done"),
         (Outcome("waiting", attempt=2), "waiting"),
+        (Outcome("done", attempt=2), "done"),
         (Outcome("failed", error="KeyError: 'x'", attempt=2), "failed: KeyError: 'x'"),
     ],
 )

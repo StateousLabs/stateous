@@ -14,12 +14,13 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from stateous.model.contract import EVENT_PREFIX
 from stateous.model.host import host_problem
 
 CONFIG = "stateous.yaml"
@@ -86,6 +87,9 @@ class Folder:
     config: FolderConfig
     checksum: str
     """The checksum of the graph that `contract.py` was generated from."""
+    collected: tuple[str, ...] = ()
+    """The claim names of the events the workflow collects (`__collected__` in
+    `contract.py`): `@event:<name>`. Empty when the workflow collects nothing."""
 
 
 def load_folder(path: Path) -> Folder:
@@ -117,7 +121,29 @@ def load_folder(path: Path) -> Folder:
         settings = FolderConfig.model_validate(data)
     except ValidationError as error:
         raise FolderError(f"cannot use {config}: {plain_problems(error)}") from None
-    return Folder(path.resolve(), settings, found.group(1))
+    return Folder(path.resolve(), settings, found.group(1), _collected(text))
+
+
+def _collected(contract: str) -> tuple[str, ...]:
+    """The tuple `__collected__` of a contract's text, read without importing it."""
+    try:
+        tree = ast.parse(contract)
+    except (SyntaxError, ValueError):
+        return ()
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == "__collected__"
+        ):
+            try:
+                value: object = ast.literal_eval(node.value)
+            except ValueError:
+                return ()
+            if isinstance(value, tuple):
+                return tuple(str(name) for name in cast("tuple[object, ...]", value))
+    return ()
 
 
 def plain_problems(error: ValidationError) -> str:
@@ -140,7 +166,9 @@ def plain_problems(error: ValidationError) -> str:
 def stub_name(state: str) -> str:
     """The file a state's stub goes in: `<state>.py`; `<workflow>_<state>.py` for a
     state of a child workflow (`<workflow>/<state>`); or with `_routine` added when the
-    name is that of a module that the file would hide (`TAKEN_NAMES`)."""
+    name is that of a module that the file would hide (`TAKEN_NAMES`). The stub of a
+    collected event (`@event:<event>`) is `collect_<event>.py`, or
+    `collect_<workflow>_<event>.py` in a child workflow."""
     name = _stem(state)
     if name in TAKEN_NAMES:
         return f"{name}_routine.py"
@@ -170,8 +198,10 @@ def stub_names(states: Sequence[str]) -> dict[str, str]:
 
 def implemented_states(folder: Path) -> set[str]:
     """The states that a file in `folder` marks with `@on_state(states.<state>)`, as
-    Python names: `in_progress`, or `security.triage` for `states.security.triage`.
-    The files are parsed, not imported. A file that does not parse is not counted."""
+    Python names: `in_progress`, or `security.triage` for `states.security.triage`. The
+    events it marks with `@on_event(events.<event>)` count too, as `@event:<event>`, or
+    `security.@event:<event>` for `events.security.<event>`. The files are parsed, not
+    imported. A file that does not parse is not counted."""
     found: set[str] = set()
     for path in sorted(folder.glob("*.py")):
         if path.name == CONTRACT:
@@ -243,18 +273,24 @@ def _config_text(url: str) -> str:
 
 def _identifier(state: str) -> str:
     """A state as `states.<...>` names it: `in_progress`; `security_review.triage` for
-    the state `triage` of the child workflow `security-review`."""
+    the state `triage` of the child workflow `security-review`. A collected event keeps
+    its `@event:`: `@event:answer_noted`, `security_review.@event:answer_noted`."""
     return state.replace("-", "_").replace("/", ".")
 
 
 def _stem(state: str) -> str:
-    """A state as a file name, without `.py`: `security_review_triage`."""
-    return _identifier(state).replace(".", "_")
+    """A state as a file name, without `.py`: `security_review_triage`; for a collected
+    event, `collect_answer_noted` or `collect_security_review_answer_noted`."""
+    stem = _identifier(state).replace(".", "_")
+    if EVENT_PREFIX in stem:
+        return "collect_" + stem.replace(EVENT_PREFIX, "")
+    return stem
 
 
 def _marked_state(decorator: ast.expr) -> str | None:
     """`x` for a decorator `on_state(states.x)` or `stateous.on_state(contract.states.x)`;
-    `w.x` for `on_state(states.w.x)`, a state of the child workflow `w`."""
+    `w.x` for `on_state(states.w.x)`, a state of the child workflow `w`. For
+    `on_event(events.x)`: `@event:x`, or `w.@event:x` for `on_event(events.w.x)`."""
     if not isinstance(decorator, ast.Call) or len(decorator.args) != 1:
         return None
     called = decorator.func
@@ -264,8 +300,9 @@ def _marked_state(decorator: ast.expr) -> str | None:
         name = called.attr
     else:
         return None
-    if name != "on_state":
+    if name not in ("on_state", "on_event"):
         return None
+    root = "states" if name == "on_state" else "events"
     parts: list[str] = []
     node = decorator.args[0]
     while isinstance(node, ast.Attribute):
@@ -273,10 +310,14 @@ def _marked_state(decorator: ast.expr) -> str | None:
         node = node.value
     if isinstance(node, ast.Name):
         parts.insert(0, node.id)
-    if "states" not in parts:
+    if root not in parts:
         return None
-    after = parts[len(parts) - parts[::-1].index("states") :]
-    return ".".join(after) if 1 <= len(after) <= 2 else None
+    after = parts[len(parts) - parts[::-1].index(root) :]
+    if not 1 <= len(after) <= 2:
+        return None
+    if name == "on_event":
+        after[-1] = f"{EVENT_PREFIX}{after[-1]}"
+    return ".".join(after)
 
 
 def _one_line(text: str) -> str:

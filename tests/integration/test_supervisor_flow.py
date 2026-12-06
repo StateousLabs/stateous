@@ -238,3 +238,82 @@ def test_a_refused_report_fails_the_task_at_once_with_the_refusal(tmp_path: Path
         "the control plane refused the report: the context changes break the schema"
     )
     assert context["count"] == 0
+
+
+COLLECTING = """
+from pydantic import BaseModel
+
+from stateous import END, START, Workflow
+
+
+class Ticket(BaseModel):
+    repo: str
+    last_answer: str | None = None
+
+
+class Answer(BaseModel):
+    text: str
+
+
+flow = Workflow("ticket", context=Ticket)
+review = flow.state("review")
+flow.transition(START, review)
+flow.transition(review, END, on=flow.event("approved"))
+flow.event("answer_noted", payload=Answer, collect=True, retries=1)
+"""
+
+KEEP_ANSWER = """
+from contract import Answer, TicketContext, events
+
+from stateous import on_event
+
+
+@on_event(events.answer_noted)
+async def keep_answer(ctx: TicketContext, payload: Answer) -> None:
+    ctx.note(f"keeping {payload.text}")
+    ctx["last_answer"] = payload.text
+"""
+
+
+WAITING_REVIEW = """
+from contract import TicketContext, states
+
+from stateous import on_state
+
+
+@on_state(states.review)
+def review(ctx: TicketContext) -> None:
+    return None
+"""
+
+
+def collected_done(client: Client, token: str) -> bool:
+    return client.get(token)["context"].get("last_answer") is not None
+
+
+def test_a_supervisor_runs_a_collector_end_to_end_in_process(tmp_path: Path) -> None:
+    graph = compile_flow(tmp_path, COLLECTING)
+    folder = tmp_path / "ticket-supervisor"
+    with control_plane(graph, database(tmp_path)) as url, Client(url) as client:
+        init_folder(url, folder)
+        assert (folder / "collect_answer_noted.py").is_file()
+        (folder / "collect_answer_noted.py").write_text(KEEP_ANSWER, encoding="utf-8")
+        (folder / "review.py").write_text(WAITING_REVIEW, encoding="utf-8")
+
+        with supervising(folder) as supervisor:
+            assert "@event:answer_noted" in supervisor.registry.served
+            client.start("T-1", {"repo": "acme/api"})
+            client.fire("T-1", "answer_noted", {"text": "forty-two"})
+            wait_for(collected_done, client, "T-1")
+        token = client.get("T-1")
+        history = client.history("T-1")
+
+    # The context write was saved with the report; the token never moved.
+    assert token["context"]["last_answer"] == "forty-two"
+    assert (token["status"], token["state"]) == ("active", "review")
+    entries = [e["kind"] for e in history]
+    assert "event_collected" in entries
+    assert "collect_failed" not in entries
+    assert index_of(history, "note", text="keeping forty-two") > index_of(
+        history, "event_collected", event="answer_noted"
+    )

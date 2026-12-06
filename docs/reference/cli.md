@@ -150,7 +150,7 @@ It writes a supervisor's folder. [The files](files.md) tells what each file hold
 - A `flow.py` is compiled in memory. No graph file is written.
 - With a graph file or a `flow.py`, `stateous.yaml` gets `http://127.0.0.1:8080`, the default address of `serve`.
 
-It always writes `contract.py`. It writes a stub only for a state that no file implements. It writes `stateous.yaml` and `pyproject.toml` only when they do not exist. Run it again after each change to the workflow.
+It always writes `contract.py`. It writes a stub only for a state, or a collected event, that no file implements. It writes `stateous.yaml` and `pyproject.toml` only when they do not exist. Run it again after each change to the workflow.
 
 It prints one line for each file: `wrote`, `kept` or `skipped`. For example:
 

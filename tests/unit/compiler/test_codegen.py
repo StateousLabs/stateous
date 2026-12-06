@@ -16,12 +16,14 @@ from pydantic import BaseModel, Field
 from stateous import END, START, OutcomeError, StateRef, Workflow
 from stateous.compiler.codegen import (
     CodegenError,
+    collector_names,
+    generate_collector_stub,
     generate_contract,
     generate_stub,
     routine_states,
 )
 from stateous.compiler.compile import compile_workflow
-from stateous.model.contract import implementation_of
+from stateous.model.contract import collector_of, implementation_of
 from stateous.model.graph_file import checksum
 
 from ...parallel import parallel_document
@@ -690,3 +692,226 @@ def test_a_model_that_refers_to_itself_is_refused() -> None:
 
     with pytest.raises(CodegenError, match="the model 'Node' refers to itself"):
         contract_of(schemas)
+
+
+# ── the event collector: own events, __collected__, collector stubs ───────
+
+
+class Answer(BaseModel):
+    text: str
+
+
+def collecting_workflow() -> Workflow:
+    """`review` ends on `approved`; `answer_noted` and `holder_quiet` are collected, and
+    `run_limit` has a transition."""
+    flow = Workflow("ticket", context=Ticket)
+    review = flow.state("review", run_limit="1h")
+    flow.transition(START, review)
+    flow.transition(review, END, on=flow.event("approved"))
+    flow.transition(review, END, on="run_limit")
+    flow.event("answer_noted", payload=Answer, collect=True, retries=2)
+    flow.collect("holder_quiet", retries=2)
+    return flow
+
+
+def collecting_document() -> dict[str, Any]:
+    return compile_workflow(collecting_workflow())
+
+
+def test_the_contract_has_the_own_events_the_workflow_uses_and_no_others(
+    tmp_path: Path,
+) -> None:
+    source = generate_contract(collecting_document())
+    contract = load(tmp_path, "contract", source)
+
+    # `holder_quiet` is collected and `run_limit` has a transition; the others are unused.
+    assert "class HolderQuiet(BaseModel):\n    holder: str\n    since: str\n" in source
+    assert "class RunLimit(BaseModel):\n    holder: str\n    attempt: int\n" in source
+    assert "HolderBack" not in source and "HolderLost" not in source
+    assert contract.events.holder_quiet.name == "holder_quiet"
+    assert contract.events.holder_quiet.payload_model() is contract.HolderQuiet
+    assert contract.events.run_limit.payload_model() is contract.RunLimit
+    assert not hasattr(contract.events, "holder_back")
+    assert contract.events.answer_noted.payload_model() is contract.Answer
+
+
+def test_all_four_own_events_have_their_payload_models(tmp_path: Path) -> None:
+    document = collecting_document()
+    document["collect"]["holder_back"] = {"retries": 0}
+    document["transitions"].append({"from": "review", "to": "__end__", "on": "holder_lost"})
+    contract = load(tmp_path, "contract", generate_contract(document))
+
+    assert contract.HolderBack(holder="h", quiet_since="2026-12-06T10:00:00+00:00")
+    assert contract.HolderLost(holder="h", reason="released").reason == "released"
+    with pytest.raises(ValueError, match="reason"):
+        contract.HolderLost(holder="h", reason="gone")
+    assert contract.events.holder_lost.payload_model() is contract.HolderLost
+
+
+def test_the_contract_lists_the_collected_claim_names(tmp_path: Path) -> None:
+    document = collecting_document()
+    source = generate_contract(document)
+    contract = load(tmp_path, "contract", source)
+
+    assert contract.__collected__ == ("@event:answer_noted", "@event:holder_quiet")
+    assert collector_names(document) == ["@event:answer_noted", "@event:holder_quiet"]
+    assert '__collected__ = ("@event:answer_noted", "@event:holder_quiet")\n' in source
+
+
+def test_a_contract_without_a_collector_has_no_collected_tuple(
+    sdlc_document: dict[str, Any],
+) -> None:
+    source = generate_contract(sdlc_document)
+
+    assert "__collected__" not in source
+    assert source == EXPECTED.replace("<checksum>", checksum(sdlc_document))
+    assert collector_names(sdlc_document) == []
+
+
+def test_a_transition_on_an_own_event_alone_makes_the_class_but_no_collected_tuple() -> None:
+    flow = Workflow("plain")
+    waiting = flow.state("waiting", run_limit="1h")
+    flow.transition(START, waiting)
+    flow.transition(waiting, END, on="run_limit")
+
+    source = generate_contract(compile_workflow(flow))
+
+    assert "class RunLimit(BaseModel):" in source
+    assert "__collected__" not in source
+
+
+def test_a_long_collected_tuple_is_formatted_as_ruff_formats_it(tmp_path: Path) -> None:
+    flow = Workflow("ticket", context=Ticket)
+    review = flow.state("review")
+    flow.transition(START, review)
+    flow.transition(review, END, on=flow.event("approved"))
+    for number in range(4):
+        flow.event(f"a_rather_long_event_name_{number}", payload=Answer, collect=True)
+    path = tmp_path / "contract.py"
+    path.write_text(generate_contract(compile_workflow(flow)), encoding="utf-8")
+
+    result = ruff_formatted(path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_the_collecting_contract_is_formatted_as_ruff_formats_it(tmp_path: Path) -> None:
+    path = tmp_path / "contract.py"
+    path.write_text(generate_contract(collecting_document()), encoding="utf-8")
+
+    result = ruff_formatted(path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def collecting_children() -> dict[str, Any]:
+    child = Workflow("security", context=Ticket)
+    triage = child.state("triage")
+    child.transition(START, triage)
+    child.transition(triage, END, on=child.event("lgtm"))
+    child.event("answer_noted", payload=Answer, collect=True)
+    child.collect("holder_back")
+    flow = Workflow("sdlc", context=Ticket)
+    coding = flow.state("coding")
+    reviews = flow.state("reviews", parallel=[child], join="all", inputs=["repo"])
+    flow.transition(START, coding)
+    flow.transition(coding, reviews, on=flow.event("done"))
+    flow.transition(reviews, END, on="joined")
+    flow.event("answer_noted", payload=Answer, collect=True)
+    return compile_workflow(flow)
+
+
+def test_child_event_classes_name_their_workflow(tmp_path: Path) -> None:
+    document = collecting_children()
+    contract = load(tmp_path, "contract", generate_contract(document))
+
+    assert contract.events.security.lgtm.workflow == "security"
+    assert contract.events.security.answer_noted.workflow == "security"
+    assert contract.events.security.holder_back.workflow == "security"
+    assert contract.events.answer_noted.workflow is None
+    assert contract.__collected__ == (
+        "@event:answer_noted",
+        "security/@event:answer_noted",
+        "security/@event:holder_back",
+    )
+
+
+def test_a_child_collector_stub_uses_the_childs_names(tmp_path: Path) -> None:
+    document = collecting_children()
+    load(tmp_path, "contract", generate_contract(document))
+
+    source = generate_collector_stub(document, "security/@event:answer_noted")
+    stub = load(tmp_path, "stub", source)
+    main = load(tmp_path, "main_stub", generate_collector_stub(document, "@event:answer_noted"))
+    sys.modules.pop("main_stub", None)
+
+    assert "@on_event(events.security.answer_noted)" in source
+    assert collector_of(stub.answer_noted) == "security/@event:answer_noted"
+    assert collector_of(main.answer_noted) == "@event:answer_noted"
+
+
+def test_a_collector_stub_is_a_typed_handler_for_its_event(tmp_path: Path) -> None:
+    document = collecting_document()
+    load(tmp_path, "contract", generate_contract(document))
+
+    source = generate_collector_stub(document, "@event:answer_noted")
+    stub = load(tmp_path, "stub", source)
+
+    assert source == (
+        '"""The collector of `answer_noted` in the `ticket` workflow."""\n'
+        "\n"
+        "from stateous import on_event\n"
+        "\n"
+        "from contract import Answer, TicketContext, events\n"
+        "\n"
+        "\n"
+        "@on_event(events.answer_noted)\n"
+        "def answer_noted(ctx: TicketContext, payload: Answer) -> None:\n"
+        '    # Read and write the context: ctx["key"], ctx["key"] = value.\n'
+        "    # Return None: a collector does not move the token.\n"
+        "    raise NotImplementedError(\"do the work of '@event:answer_noted' here\")\n"
+    )
+    assert collector_of(stub.answer_noted) == "@event:answer_noted"
+
+
+def test_a_collector_stub_for_an_own_event_and_for_one_without_a_payload(
+    tmp_path: Path,
+) -> None:
+    document = collecting_document()
+    document["events"]["ping"] = {"collect": True}
+    load(tmp_path, "contract", generate_contract(document))
+
+    own = generate_collector_stub(document, "@event:holder_quiet")
+    bare = generate_collector_stub(document, "@event:ping")
+
+    assert "from contract import HolderQuiet, TicketContext, events\n" in own
+    assert "def holder_quiet(ctx: TicketContext, payload: HolderQuiet) -> None:" in own
+    assert "def ping(ctx: TicketContext, payload: None) -> None:" in bare
+    assert "from contract import TicketContext, events\n" in bare
+
+
+def test_collector_stubs_are_formatted_and_pass_strict_pyright(tmp_path: Path) -> None:
+    document = collecting_document()
+    (tmp_path / "contract.py").write_text(generate_contract(document), encoding="utf-8")
+    for name in collector_names(document):
+        stub = tmp_path / f"collect_{name.removeprefix('@event:')}.py"
+        stub.write_text(generate_collector_stub(document, name), encoding="utf-8")
+        assert ruff_formatted(stub).returncode == 0
+
+    assert pyright_errors(tmp_path) == []
+
+
+def test_a_collector_stub_for_an_event_that_is_not_collected_is_refused(
+    sdlc_document: dict[str, Any],
+) -> None:
+    with pytest.raises(CodegenError, match="the workflow 'sdlc' collects no '@event:done'"):
+        generate_collector_stub(sdlc_document, "@event:done")
+
+
+@pytest.mark.parametrize("name", ["HolderQuiet", "HolderBack", "HolderLost", "RunLimit"])
+def test_a_model_may_not_take_the_name_of_an_own_events_model(name: str) -> None:
+    document = collecting_document()
+    document["schemas"][name] = {"properties": {}}
+
+    with pytest.raises(CodegenError, match=f"a model is named {name!r}"):
+        generate_contract(document)

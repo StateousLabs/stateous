@@ -49,6 +49,7 @@ def test_the_public_names_are_the_contracts() -> None:
         "TokenNotActive",
         "TokenNotFound",
         "Workflow",
+        "on_event",
         "on_state",
         "supervise",
     ]

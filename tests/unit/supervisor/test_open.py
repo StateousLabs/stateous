@@ -29,12 +29,27 @@ ROUTINE = (
 )
 
 
-def folder_at(path: Path, *, routine: str | None = ROUTINE) -> Folder:
+COLLECTOR = (
+    "from stateous import Occurrence, on_event\n\n\n"
+    "class noted(Occurrence[None]):\n    name = 'noted'\n\n\n"
+    "@on_event(noted)\ndef keep(ctx: object, payload: None) -> None:\n    return None\n"
+)
+
+
+def folder_at(
+    path: Path,
+    *,
+    routine: str | None = ROUTINE,
+    collector: str | None = None,
+    collected: tuple[str, ...] = (),
+) -> Folder:
     path.mkdir(exist_ok=True)
     if routine is not None:
         (path / "coding.py").write_text(routine, encoding="utf-8")
+    if collector is not None:
+        (path / "collect_noted.py").write_text(collector, encoding="utf-8")
     config = FolderConfig(url="http://fake.test", tasks=2, name="box-1")
-    return Folder(path.resolve(), config, CHECKSUM)
+    return Folder(path.resolve(), config, CHECKSUM, collected)
 
 
 def test_a_folder_that_matches_the_control_plane_gives_a_supervisor(tmp_path: Path) -> None:
@@ -134,3 +149,42 @@ def test_ctrl_c_goes_to_the_supervisor_and_the_old_handlers_come_back() -> None:
     assert {s: signal.getsignal(s) for s in before} == before
     assert asyncio.run(supervisor.run()) == 0  # the signal came before run: it stops at once
     assert api.claims() == 0
+
+
+def test_open_supervisor_refuses_an_on_event_the_contract_does_not_collect(
+    tmp_path: Path,
+) -> None:
+    folder = folder_at(tmp_path / "w7", collector=COLLECTOR)
+
+    with pytest.raises(SupervisorError) as refused:
+        asyncio.run(open_supervisor(folder, FakeApi(checksum=CHECKSUM)))
+
+    assert str(refused.value) == (
+        f"{folder.path / 'contract.py'} does not collect '@event:noted', which "
+        "collect_noted.keep handles with @on_event: remove the handler, "
+        "or declare the event with collect=True and run `stateous init supervisor "
+        f"{FakeApi.where} {folder.path}` again"
+    )
+    # the refusal leaves the folder free for the next start
+    again = asyncio.run(open_supervisor(folder_at(tmp_path / "w7b"), FakeApi(checksum=CHECKSUM)))
+    again.close()
+
+
+def test_a_collector_the_contract_collects_is_served(tmp_path: Path) -> None:
+    folder = folder_at(tmp_path / "w8", collector=COLLECTOR, collected=("@event:noted",))
+
+    supervisor = asyncio.run(open_supervisor(folder, FakeApi(checksum=CHECKSUM)))
+    supervisor.close()
+
+    assert supervisor.registry.served == ["coding", "@event:noted"]
+
+
+def test_a_folder_with_only_a_collector_has_a_routine_to_serve(tmp_path: Path) -> None:
+    folder = folder_at(
+        tmp_path / "w9", routine=None, collector=COLLECTOR, collected=("@event:noted",)
+    )
+
+    supervisor = asyncio.run(open_supervisor(folder, FakeApi(checksum=CHECKSUM)))
+    supervisor.close()
+
+    assert supervisor.registry.served == ["@event:noted"]
