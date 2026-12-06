@@ -38,9 +38,9 @@ An authorizer that allows each action that it does not name also allows `purge`,
 
 | Field | What it holds |
 |---|---|
-| `token` | The token that the call acts on, or whose task it acts on. None for `claim`. |
+| `token` | The token that the call acts on, or whose task it acts on. None for `claim`. For `start`, the id that the caller gave, else None. |
 | `state` | The token's state. For a task action, the task's state; for a collector task, `@event:<name>`. None for `start`, `purge` and a list read. |
-| `holder` | The holder of the token's current task (claimed, waiting or reserved). None when no one holds it. |
+| `holder` | For a task action, the holder of the task acted on, a collector task included. Otherwise the holder of the token's current task (claimed, waiting or reserved). None when no one holds it. |
 | `caller_holder` | `holder_of(caller, supervisor)`, for `claim`, `heartbeat`, `report`, `note` and `memory`. None otherwise. |
 | `states` | `claim`: the states and `@event:` names that it asks for. Empty otherwise. |
 | `event` | `fire`: the event's name. None otherwise. |
@@ -49,14 +49,17 @@ An authorizer that allows each action that it does not name also allows `purge`,
 A `claim` is checked once, before any task is chosen. An allowed claim still takes only tasks that match its states and labels. A `read` of a holder or a lock has an empty target. A `purge` reads its target under the family's lock, like its labels.
 
 ```python
+def device_of(caller, supervisor):
+    """The caller is the device; the service itself (None) uses the supervisor name."""
+    return supervisor if caller is None else caller
+
+
 def own_device(caller, action, labels, target):
     """A release is allowed only for the device that holds the task."""
     return action != "release" or caller == target.holder
 
 
-plane = ControlPlane(
-    graph, database=url, authorize=own_device, holder_of=lambda caller, name: caller
-)
+plane = ControlPlane(graph, database=url, authorize=own_device, holder_of=device_of)
 ```
 
 **Ids for each scope.** `ControlPlane(..., scope=["user"])` names the labels of a scope, at most 4. A token id is then unique only within those labels' values: user u1 and user u2 can both have `T-1`.

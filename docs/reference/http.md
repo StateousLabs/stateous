@@ -135,7 +135,7 @@ Release the holder of the token's task: fire `holder_lost` with `reason: "releas
 
 `at` is ISO 8601 with a zone, such as `2026-12-07T09:00:00Z`. A time with no zone, or one that is not a time, is refused with `invalid_argument` (422), and nothing changes. A time in the past fires at the next tick.
 
-The route refuses in three cases, all 409. A token that is not active gets `token_not_active`. A token with no task that has a holder gets `no_holder`. A state with no transition on `holder_lost` gets `no_holder_lost`. The authorizer checks `release` with the token's labels.
+The route refuses in three cases, all 409. A token that is not active gets `token_not_active`. A token with no task that has a holder gets `no_holder`. A state with no transition on `holder_lost` gets `no_holder_lost`. The authorizer checks `release` with the token's labels and a target: the token, its state and the holder of its task.
 
 ### `DELETE /tokens/{id}/release`
 

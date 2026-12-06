@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from stateous import ControlPlane, Forbidden, Target
+from stateous import ControlPlane, ControlPlaneError, Forbidden, Target
 from stateous.control.access import Action
 from stateous.model.wire import Outcome
 
@@ -258,16 +258,98 @@ def test_a_three_parameter_authorizer_works_as_in_06(plane: ControlPlane) -> Non
         plane.get("T-1", caller="u2")
 
 
-@pytest.mark.parametrize("arity", [0, 1, 2, 5])
-def test_an_authorizer_with_another_arity_raises_type_error(tmp_path: Path, arity: int) -> None:
-    def make(count: int) -> Any:
-        names = ", ".join(f"p{n}" for n in range(count))
-        return eval(f"lambda {names}: True")
+def two(caller: object, action: Action) -> bool:
+    return True
 
+
+def five(
+    caller: object, action: Action, labels: Mapping[str, str], target: Target, more: int
+) -> bool:
+    return True
+
+
+def many(*args: object) -> bool:
+    return True
+
+
+def keyword(caller: object, action: Action, labels: Mapping[str, str], *, key: str) -> bool:
+    return True
+
+
+class Unreadable:
+    __signature__ = "not a signature"
+
+    def __call__(self, caller: object, action: Action, labels: Mapping[str, str]) -> bool:
+        return True
+
+
+@pytest.mark.parametrize("make", [two, five, many, keyword])
+def test_an_authorizer_with_another_arity_raises_type_error(tmp_path: Path, make: Any) -> None:
     with pytest.raises(TypeError, match="3 or 4 parameters"):
+        ControlPlane(sdlc(), database=sqlite_url(tmp_path / "x.db"), migrate=True, authorize=make)
+
+
+def test_an_authorizer_whose_parameters_cannot_be_read_raises_type_error(tmp_path: Path) -> None:
+    with pytest.raises(TypeError, match="cannot read the parameters of authorize"):
         ControlPlane(
-            sdlc(), database=sqlite_url(tmp_path / "x.db"), migrate=True, authorize=make(arity)
+            sdlc(), database=sqlite_url(tmp_path / "u.db"), migrate=True, authorize=Unreadable()
         )
+
+
+def test_a_four_parameter_authorizer_may_have_defaults(tmp_path: Path) -> None:
+    seen: list[Target | None] = []
+
+    def with_defaults(
+        caller: object,
+        action: Action,
+        labels: Mapping[str, str],
+        target: Target | None = None,
+        *,
+        note: str = "x",
+    ) -> bool:
+        seen.append(target)
+        return True
+
+    with ControlPlane(
+        sdlc(), database=sqlite_url(tmp_path / "w.db"), migrate=True, authorize=with_defaults
+    ) as plane:
+        plane.start("T-1", TICKET)
+
+    assert seen[0] == Target(token="T-1")
+
+
+def test_a_generated_start_id_is_not_in_the_target(tmp_path: Path) -> None:
+    rec = Recorder()
+    with ControlPlane(
+        sdlc(), database=sqlite_url(tmp_path / "g.db"), migrate=True, authorize=rec
+    ) as plane:
+        plane.start(None, TICKET)
+
+    assert rec.last("start") == Target()
+
+
+def test_a_collector_task_has_its_own_holder(tmp_path: Path) -> None:
+    rec = Recorder()
+    with ControlPlane(
+        collector_document(), database=sqlite_url(tmp_path / "h.db"), migrate=True, authorize=rec
+    ) as plane:
+        plane.start("T-1", {})
+        assert plane.claim("h1", ["work"]) is not None
+        plane.fire("T-1", "answer_noted", {"n": 1})
+        grant = plane.claim("h2", ["@event:answer_noted"])
+        assert grant is not None
+
+        plane.heartbeat("h2", [grant.task])
+        assert rec.last("heartbeat").holder == "h2"
+        plane.note(grant.task, "x", supervisor="h2")
+        assert rec.last("note").holder == "h2"
+        with pytest.raises(ControlPlaneError):  # a collector task has no memory
+            plane.set_memory(grant.task, "k", "v", supervisor="h2")
+        assert rec.last("memory").holder == "h2"
+        plane.report(grant.task, Outcome(kind="done"), supervisor="h2")
+        assert rec.last("report").holder == "h2"
+        assert rec.last("report").state == "@event:answer_noted"
+        assert plane.get("T-1").holder == "h1"
 
 
 @pytest.mark.parametrize(
@@ -289,7 +371,7 @@ def test_the_target_has_every_field_of_its_action(tmp_path: Path, action: Action
         "heartbeat": (lambda: plane.heartbeat("box-1", [task]), at_task()),
         "note": (lambda: plane.note(task, "x", supervisor="box-1"), at_task()),
         "memory": (lambda: plane.set_memory(task, "k", "v", supervisor="box-1"), at_task()),
-        "start": (lambda: plane.start("T-2", {}, labels=U1), Target()),
+        "start": (lambda: plane.start("T-2", {}, labels=U1), Target(token="T-2")),
         "fire": (lambda: plane.fire("T-1", "skip"), at_work(event="skip")),
         "pause": (lambda: plane.pause("T-1"), at_work()),
         "resume": (lambda: (plane.pause("T-1"), plane.resume("T-1")), at_work()),

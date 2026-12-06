@@ -243,8 +243,9 @@ class ControlPlane:
         """Start a token. To start a token that exists returns it, unchanged. `labels`
         (at most 16) never change after the start; a child token gets them too. In a
         scoped namespace the labels give the token's scope; a call scope that differs
-        is `Forbidden`. The authorizer checks `start` with `labels`, and `read` for a
-        token that exists with other labels.
+        is `Forbidden`. The authorizer checks `start` with `labels` and a target that names
+        the id the caller gave (None when Stateous makes it), and `read` for a token that
+        exists with other labels.
 
         With `token` None, Stateous makes an id: a ULID, so ids made later sort later.
         With `key` too, a retry with the same key in the same scope gets the same
@@ -255,7 +256,7 @@ class ControlPlane:
             check_start_key(key)
         made = token if token is not None else new_id()
         found = self._start_key(made, labels or {}, scope, caller)
-        self._allow(caller, "start", labels or {}, Target())
+        self._allow(caller, "start", labels or {}, Target(token=token))
         start_key = None if key is None else (digest_of(found) or "", key)
         started = self._engine.start(found, context, labels=labels, start_key=start_key)
         if started.labels != dict(labels or {}):
@@ -414,7 +415,7 @@ class ControlPlane:
         a paused token, and at a child. With `key`: a second call with the same key changes
         nothing and returns the token. Refused: `InvalidArgument` (an empty list, more than
         64 names, a repeated or unknown name), `TokenNotActive`. The authorizer checks
-        `reset_counts` with the token's labels."""
+        `reset_counts` with the token's labels and a target with `events` set to the names."""
         found = self._key(token, scope, caller)
         self._allow_token(caller, "reset_counts", found, events=tuple(events))
         return self._engine.reset_counts(found, events, key=key)
@@ -1047,10 +1048,11 @@ def _four_parameters(authorize: Authorize | None) -> Authorize4 | None:
     try:
         parameters = list(inspect.signature(authorize).parameters.values())
     except (TypeError, ValueError):
-        parameters = []
+        raise TypeError("cannot read the parameters of authorize") from None
     positional = [p for p in parameters if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
     variadic = any(p.kind is p.VAR_POSITIONAL for p in parameters)
-    if variadic or len(positional) not in (3, 4):
+    required_keyword = any(p.kind is p.KEYWORD_ONLY and p.default is p.empty for p in parameters)
+    if variadic or required_keyword or len(positional) not in (3, 4):
         raise TypeError(
             "authorize takes 3 or 4 parameters: (caller, action, labels) "
             "or (caller, action, labels, target)"

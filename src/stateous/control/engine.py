@@ -168,7 +168,8 @@ class HistoryEntry:
 class TaskInfo:
     """What an authorizer needs to know of a task: its token (public id), the token's
     labels, the task's state as a claim names it (`@event:<name>` for a collector
-    task), and the holder of the token's current task."""
+    task), and the holder of that task (for a reserved task, the holder it is reserved
+    for)."""
 
     token: str
     labels: dict[str, str]
@@ -538,9 +539,9 @@ class Engine:
         in every table go in one transaction, and nothing records the purge. A live
         token is refused (`TokenLive`): cancel it first, so that no routine of it
         still runs. A child is refused (`ChildToken`): purge its top token. No such
-        token: nothing is deleted, so a purge can be called again. `check(labels)`
-        runs under the family's lock, with the token's labels, id and holder, and no state;
-        it raises to refuse."""
+        token: nothing is deleted, so a purge can be called again. `check(labels,
+        token, state, holder)` runs under the family's lock, with the token's labels, its
+        id, no state and the holder of its current task; it raises to refuse."""
         with self._transaction() as tx:
             row = tx.token(token)
             if row is None:
@@ -1000,7 +1001,6 @@ class Engine:
         left out."""
         with self._transaction() as tx:
             rows = tx.task_rows(tasks)
-            held = tx.current_holders([token.token for _, token in rows])
             return {
                 task.id: TaskInfo(
                     token=public_id(token.token),
@@ -1008,7 +1008,7 @@ class Engine:
                     state=_collector_name(token, task)
                     if task.kind == "collect"
                     else _claim_name(token, task.state),
-                    holder=held.get(token.token),
+                    holder=task.reserved_for if task.status == "reserved" else task.holder,
                 )
                 for task, token in rows
             }

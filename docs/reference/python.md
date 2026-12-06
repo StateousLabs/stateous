@@ -175,7 +175,7 @@ The authorizer is your function. `Action` names what a caller does.
 
 ::: stateous.control.access.Authorize
 
-A four-parameter authorizer gets a `Target`. See [Tenancy](../concepts/tenancy.md).
+A four-parameter authorizer gets a `Target`. It names the token, its state, the holder of the task, and for `start` the id given. See [Tenancy](../concepts/tenancy.md).
 
 ::: stateous.Target
 
