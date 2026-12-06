@@ -502,9 +502,9 @@ class Engine:
     def _replay(self, tx: Transaction, row: tables.Token, held: _Held) -> None:
         """Apply one held event, or drop it and say why. An event from a task applies
         only in the state and visit of that task, with its context changes and timers,
-        in this transaction. A dropped event applies none of them. An own event
-        (`error`) that cannot apply there fails the token: it has no task left to
-        move it."""
+        in this transaction. A dropped event applies none of them. `error`, `timeout`
+        and `joined` that cannot apply there fail the token: no task is left to move it.
+        Any other Stateous event (`holder_lost`) is only dropped (3.5, R3-4)."""
         graph = self._graph(row)
         event, payload = held.event, held.payload
         if row.status != "active":
@@ -524,7 +524,7 @@ class Engine:
         decision = self._decide(tx, row, event, payload, context)
         if isinstance(decision, _Refusal):
             tx.append(row.token, "event_dropped", event=event, reason=decision.reason)
-            if decision.fail or event in OWN_EVENTS:
+            if decision.fail or event in (ERROR, TIMEOUT, JOINED):
                 self._fail(tx, row, decision.reason)
             return
         tx.append(row.token, "event_replayed", event=event)

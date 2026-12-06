@@ -503,7 +503,7 @@ Actor-initiated. A person runs `stateous token pause` or `stateous token resume`
 2. Pause: refuse a token that is not active. Set the status `paused`, also for each active child.
 3. While the token is paused, no supervisor gets its queued tasks, and its timers do not fire. Each event that arrives is held, with its place in the order of arrival.
 4. Resume: refuse a token that is not paused. Move each pending timer later by the paused time, and set the status `active`.
-5. Apply the held events of the token and its children, in the order that they arrived. Drop a held event that no longer fits, and record why.
+5. Apply the held events of the token and its children, in the order that they arrived. Drop a held event that no longer fits, and record why. A held `holder_lost` that no longer fits is dropped too, and the token does not fail. Only `error`, `timeout` and `joined` that cannot apply fail the token.
 
 **Actors**
 
