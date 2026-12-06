@@ -29,7 +29,7 @@ import functools
 import json
 import logging
 import re
-from collections.abc import Callable, Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -96,6 +96,8 @@ TOKEN_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 KEY_LENGTH = 256
 NOTE_LENGTH = 500
 MEMORY_KEY_LENGTH = 128
+MOST_RESET_EVENTS = 64
+"""The most events that one `reset_counts` names."""
 SUPERVISOR_LENGTH = 256
 HOLDER_PATTERN = r"[A-Za-z0-9._:-]{1,128}"
 """A holder id that an app's `holder_of` returns: 1 to 128 letters, digits, `.`, `_`, `:` or `-`."""
@@ -470,6 +472,48 @@ class Engine:
                 tx.append(row.token, "event_dropped", event=held.event, reason=reason)
         self._leave(tx, row, via=None, why="the parent was cancelled")
         self._end(tx, row, "cancelled", **data)
+
+    @_retried
+    def reset_counts(self, token: str, events: Sequence[str], *, key: str | None = None) -> Token:
+        """Start the count of each of `events` again: from now on `count('x')` in a guard
+        counts only the events `x` accepted after this call. The history keeps every earlier
+        event. Nothing moves; no timer or task changes. Allowed at an active or a paused
+        token, and at a child. With `key`, a second call with the same key changes nothing.
+        Refused: `InvalidArgument` (an empty list, more than `MOST_RESET_EVENTS` names, a
+        repeated name, a name that is not an event of the workflow or one of Stateous's own),
+        `TokenNotActive`."""
+        if key is not None and not 0 < len(key) <= KEY_LENGTH:
+            raise InvalidPayload(f"an idempotency key is 1 to {KEY_LENGTH} characters")
+        with self._transaction() as tx:
+            row = self._existing(tx, token)
+            if key is not None and tx.find_key(row.token, key) is not None:
+                return _shown(tx, row)
+            names = self._resettable(row, events)
+            if row.status in ENDED:
+                raise TokenNotActive(
+                    f"token {public_id(row.token)!r} is {row.status}; its counts cannot be reset"
+                )
+            tx.append(row.token, "counts_reset", key=key, events=names)
+            return _shown(tx, row)
+
+    def _resettable(self, row: tables.Token, events: Sequence[str]) -> list[str]:
+        """The names to reset, checked: 1 to `MOST_RESET_EVENTS`, no repeats, each an event
+        of the token's workflow or one of Stateous's own."""
+        names = list(events)
+        if not names:
+            raise InvalidArgument("give at least one event name to reset")
+        if len(names) > MOST_RESET_EVENTS:
+            raise InvalidArgument(f"at most {MOST_RESET_EVENTS} event names can be reset at once")
+        if len(set(names)) != len(names):
+            raise InvalidArgument("each event name may be given once")
+        graph = self._graph(row)
+        for name in names:
+            if name == STARTED or not (graph.declares(name) or name in OWN_EVENTS):
+                raise InvalidArgument(
+                    f"{name!r} is not an event of the workflow {graph.name!r} "
+                    "or one of Stateous's own"
+                )
+        return names
 
     @_retried
     def purge(self, token: str, *, check: Callable[[dict[str, str]], None] | None = None) -> Purged:

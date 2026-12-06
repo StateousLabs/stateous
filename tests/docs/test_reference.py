@@ -89,7 +89,7 @@ def test_there_are_eight_commands() -> None:
     token = child(group, "token")
     assert isinstance(token, TyperGroup)
     assert set(token.commands) == {
-        "start", "fire", "show", "pause", "resume", "cancel", "purge",
+        "start", "fire", "show", "pause", "resume", "cancel", "purge", "reset-counts",
     }  # fmt: skip
     holder = child(group, "holder")
     assert isinstance(holder, TyperGroup)

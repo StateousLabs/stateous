@@ -121,6 +121,14 @@ Delete a token that ended, and each of its child tokens, for good: their rows in
 
 `purged` is how many tokens were deleted: the token and its children. It is `0` when there is no such token, for example after an earlier purge, so a purge is safe to send again. An active or a paused token refuses it with `token_live` (409): cancel it first. A child token refuses it with `child_token` (409): purge its top token. See [Purge](../concepts/pause-resume-cancel.md#purge).
 
+### `POST /tokens/{id}/counts/reset`
+
+Start the count of events again, so `count('x')` in a guard counts only the events `x` accepted after the call. The body is `{"events": ["review_failed", ...]}`: a list of 1 to 64 different names. A name is an event of the token's workflow, or one of Stateous's own events except `started`. The answer is the token.
+
+The header `Idempotency-Key` is optional, and it follows the rules of firing an event. A second call with the same key changes nothing, and answers the token. The route works on an active or a paused token, at once, and on a child token. It moves nothing and changes no timer or task. The history records `counts_reset` with `events`. The authorizer checks `reset_counts` with the token's labels.
+
+A body is refused with `invalid_argument` (422), and nothing changes, when its list is empty or over 64 names. A repeated name, an unknown name, or an `events` that is not a list is refused the same way. An ended token is refused with `token_not_active` (409). See [Start a count again](../concepts/guards.md#start-a-count-again).
+
 ### `POST /tokens/{id}/release`
 
 Release the holder of the token's task: fire `holder_lost` with `reason: "released"`. The body is `{"at": time|null}`. With no `at`, or `null`, it fires now. With `at`, a timer fires it then; a second call replaces the timer. The answer is the token.

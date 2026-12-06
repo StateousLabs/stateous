@@ -25,6 +25,7 @@ flowchart TD
     release["Release a holder"]
     take["Take a lock"]
     grant["Grant a lock"]
+    reset["Reset counts"]
     pause["Pause and resume"]
     cancel["Cancel"]
     purge["Purge"]
@@ -90,6 +91,7 @@ flowchart TD
     join -->|"event_accepted joined, task_queued"| claim
     join -->|"cancelled, of the other children"| cancel
 
+    reset -.->|"counts_reset: the next guard counts from it"| fire
     pause -->|"event_replayed, task_queued"| claim
     cancel -->|"task_cancelled"| beat
     cancel -.->|"cancelled: the token ended"| purge
@@ -106,6 +108,7 @@ flowchart TD
 - **The collector.** An event that the state has no transition on, and that the workflow collects, records `event_collected` and queues a collector task. A supervisor claims `@event:<name>`, and reports `done`. The token does not move. After the last failed attempt, `collect_failed` is recorded, and the token does not get `error`.
 - **Release.** A person or a program fires `holder_lost` at a token now, or at a set time, or at every token of a holder. The task is cancelled, and the next heartbeat lists it as lost. A holder that was released gets no reservation until it claims again.
 - **Locks.** A token that enters a state with `holds=` takes the lock, or waits in its queue with a `lock_wait` task. A release grants the lock to the first waiter in a new transaction, before the call returns. The clock grants any free lock that still has waiters.
+- **Count reset.** A person or a program starts the count of an event again, and the ledger records `counts_reset`. Nothing moves. The next event that has a guard on `count(...)` counts from the reset.
 - **Lost work.** When a token leaves a state, or is cancelled, `task_cancelled` makes the next heartbeat answer the task as lost. The supervisor then cancels its routine.
 - **Parallel states.** Entering a parallel state records `branch_started`, and starts each child token. A child that completes or fails starts the join of its parent.
 - **The end of the data.** A token that ended can be purged when a person or a program asks. The purge emits no ledger entry, because it deletes the ledger of the token. A late report of a purged task gets `task_not_found`.

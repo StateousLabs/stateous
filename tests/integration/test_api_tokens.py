@@ -244,3 +244,26 @@ def test_purge_deletes_an_ended_token_and_refuses_a_live_one(http: TestClient) -
     assert http.post("/tokens/T-1/purge").json() == {"token": "T-1", "purged": 1}
     assert http.get("/tokens/T-1").status_code == 404
     assert http.post("/tokens/T-1/purge").json() == {"token": "T-1", "purged": 0}
+
+
+def test_reset_counts_answers_the_token_and_refuses_bad_lists(http: TestClient) -> None:
+    started(http)
+
+    first = http.post("/tokens/T-1/counts/reset", json={"events": ["failed"]})
+    again = http.post(
+        "/tokens/T-1/counts/reset", json={"events": ["failed"]}, headers={"Idempotency-Key": "k"}
+    )
+    kept = http.post(
+        "/tokens/T-1/counts/reset", json={"events": ["failed"]}, headers={"Idempotency-Key": "k"}
+    )
+
+    assert (first.status_code, again.json()["token"], kept.json()["token"]) == (200, "T-1", "T-1")
+    history = http.get("/tokens/T-1/history").json()
+    assert [e["kind"] for e in history].count("counts_reset") == 2
+    bodies: list[dict[str, Any]] = [{"events": []}, {"events": "failed"}, {"events": ["nope"]}, {}]
+    for body in bodies:
+        bad = http.post("/tokens/T-1/counts/reset", json=body)
+        assert (bad.status_code, bad.json()["code"]) == (422, "invalid_argument")
+    http.post("/tokens/T-1/cancel")
+    ended = http.post("/tokens/T-1/counts/reset", json={"events": ["failed"]})
+    assert (ended.status_code, ended.json()["code"]) == (409, "token_not_active")

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, cast
 
@@ -135,6 +135,10 @@ class Served(Protocol):
     def cancel(self, token: str) -> Token: ...
 
     def purge(self, token: str) -> Purged: ...
+
+    def reset_counts(
+        self, token: str, events: Sequence[str], *, key: str | None = None
+    ) -> Token: ...
 
     def release_holder(self, token: str, at: datetime | None = None) -> Token: ...
 
@@ -264,6 +268,16 @@ def create_app(
         purged = await run_in_threadpool(lambda: on(request).purge(token))
         return JSONResponse({"token": purged.token, "purged": purged.purged})
 
+    async def reset_counts(request: Request) -> Response:
+        token: str = request.path_params["token"]
+        body = await body_of(request)
+        events = _names(body.get("events"))
+        key = request.headers.get("idempotency-key")
+        if key is not None:
+            _check_key(key)
+        reset = await run_in_threadpool(lambda: on(request).reset_counts(token, events, key=key))
+        return JSONResponse(token_json(reset))
+
     async def release(request: Request) -> Response:
         token: str = request.path_params["token"]
         body = await body_of(request)
@@ -384,6 +398,7 @@ def create_app(
         Route("/tokens/{token}/resume", steer("resume"), methods=["POST"]),
         Route("/tokens/{token}/cancel", steer("cancel"), methods=["POST"]),
         Route("/tokens/{token}/purge", purge, methods=["POST"]),
+        Route("/tokens/{token}/counts/reset", reset_counts, methods=["POST"]),
         Route("/tokens/{token}/release", release, methods=["POST"]),
         Route("/tokens/{token}/release", cancel_release, methods=["DELETE"]),
         Route("/holders/{holder:path}/release-all", release_all, methods=["POST"]),
@@ -486,6 +501,14 @@ def _object(value: Any, what: str, code: str) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         raise Problem(422, f"'{what}' must be a JSON object, or null", code)
     return cast("dict[str, Any]", value)
+
+
+def _names(value: object) -> list[str]:
+    """The `events` of a count reset: a JSON list of names. The engine checks the rest."""
+    items = cast("list[object]", value) if isinstance(value, list) else None
+    if items is None or not all(isinstance(item, str) for item in items):
+        raise Problem(422, "'events' is a list of event names", "invalid_argument")
+    return cast("list[str]", items)
 
 
 def _limit(value: str | None) -> int:

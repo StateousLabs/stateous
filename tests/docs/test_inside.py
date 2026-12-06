@@ -25,6 +25,7 @@ WORKFLOWS = [
     "Collect an event",
     "Take a lock",
     "Grant a lock",
+    "Reset counts",
     "Pause and resume",
     "Cancel",
     "Join of a parallel state",

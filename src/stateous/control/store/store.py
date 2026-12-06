@@ -935,10 +935,14 @@ class Transaction:
         )
 
     def counts(self, token: str) -> dict[str, int]:
-        """How many times each event was accepted on the token."""
+        """How many times each event was accepted on the token since its last reset: a
+        `counts_reset` that names an event starts its count again."""
         counts: dict[str, int] = {}
         for entry in self.entries(token):
-            if entry.kind == "event_accepted":
+            if entry.kind == "counts_reset":
+                for name in entry.data["events"]:
+                    counts.pop(name, None)
+            elif entry.kind == "event_accepted":
                 event_name = entry.data["event"]
                 counts[event_name] = counts.get(event_name, 0) + 1
         return counts

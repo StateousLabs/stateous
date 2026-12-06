@@ -612,6 +612,44 @@ Event-initiated: [Take a lock](#take-a-lock) released a lock, and its transactio
 | In | `lock_queue`: the first row of the key. `locks`: no row for the key. `tasks`: the waiter's `lock_wait` task. |
 | Out | `locks`: a row for the waiter. `lock_queue`: its row deleted. `tasks`: `status` `queued` or `reserved`, `reserved_for`. |
 
+## Reset counts
+
+**Trigger**
+
+Actor-initiated. A person runs `stateous token reset-counts`, or a program calls `ControlPlane.reset_counts`, `Client.reset_counts` or `POST /tokens/{id}/counts/reset`.
+
+**Steps**
+
+1. The control plane checks the authorizer with the action `reset_counts` and the token's labels.
+2. With an idempotency key that the token's ledger already has, answer the token and stop.
+3. Refuse a list that is empty, longer than 64, or has a repeated name. Refuse a name that no event of the workflow or of Stateous has.
+4. Refuse a token that ended.
+5. Record `counts_reset` with the names. Later, a guard counts an event from the last `counts_reset` that names it.
+
+**Actors**
+
+- Human: the operator.
+- AI: none.
+- System: the client or the command, the control plane, the database.
+
+**Events**
+
+| On | Emitted |
+|---|---|
+| success | Ledger: `counts_reset` (`events`, and the key). HTTP 200 with the token. |
+| the same key again | HTTP 200 with the token. No ledger entry. |
+| a bad list | HTTP 422, `invalid_argument`. |
+| an ended token | HTTP 409, `token_not_active`. |
+| the authorizer refuses | HTTP 403, `forbidden`. |
+| no such token | HTTP 404, `token_not_found`. |
+
+**Data**
+
+| | Fields |
+|---|---|
+| In | The token id, `events` (a list of names), and an optional idempotency key. |
+| Out | `ledger`: one row of kind `counts_reset`, with `data.events` and `key`. No other table changes. |
+
 ## Pause and resume
 
 **Trigger**

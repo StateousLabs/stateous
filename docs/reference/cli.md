@@ -24,6 +24,7 @@ Stateous has eight commands: `compile`, `serve`, `migrate`, `init`, `supervise`,
 | `stateous token pause ID` | Pause a token. |
 | `stateous token resume ID` | Resume a token. |
 | `stateous token cancel ID` | Cancel a token. |
+| `stateous token reset-counts ID EVENT [EVENT...]` | Start the count of events again, for guards. |
 | `stateous token purge ID` | Delete a token that ended, and its children, for good. |
 | `stateous holder release --token ID [--at TIME]` | Release the holder of a token's task, now or at a time. |
 | `stateous holder release --holder HOLDER` | Release every task of a holder. |
@@ -317,6 +318,27 @@ stateous token cancel TICKET-1
 ```
 
 You cannot pause, resume or cancel a child token. Steer its top token. See [Steer tokens](../how-to/steer-tokens.md).
+
+### stateous token reset-counts
+
+```text
+stateous token reset-counts ID EVENT [EVENT...] [--key KEY] [--url URL]
+```
+
+It starts the count of each named event again: `count('x')` in a guard then counts only the events `x` accepted after the reset. It prints the token's line. Nothing moves, and the history keeps every earlier event. It works on an active or a paused token, and on a child token.
+
+| Argument or option | Meaning |
+|---|---|
+| `ID` | The token's id. |
+| `EVENT...` | One to 64 different event names: events of the workflow, or Stateous's own, such as `run_limit`. |
+| `--key KEY` | An idempotency key: the same key resets once. |
+| `--url URL` | The control plane's URL. |
+
+```bash
+stateous token reset-counts TICKET-1 failed
+```
+
+An unknown or repeated name is refused, and so is an ended token. See [Start a count again](../concepts/guards.md#start-a-count-again).
 
 ### stateous token purge
 

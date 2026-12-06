@@ -378,6 +378,25 @@ class ControlPlane:
             return self._engine.purge(found)
         return self._engine.purge(found, check=lambda labels: self._allow(caller, "purge", labels))
 
+    def reset_counts(
+        self,
+        token: str,
+        events: Sequence[str],
+        *,
+        key: str | None = None,
+        scope: Scope = None,
+        caller: object = None,
+    ) -> Token:
+        """Start the count of each of `events` again: `count('x')` in a guard then counts
+        only the events `x` accepted after this call. Nothing moves. Allowed at an active or
+        a paused token, and at a child. With `key`: a second call with the same key changes
+        nothing and returns the token. Refused: `InvalidArgument` (an empty list, more than
+        64 names, a repeated or unknown name), `TokenNotActive`. The authorizer checks
+        `reset_counts` with the token's labels."""
+        found = self._key(token, scope, caller)
+        self._allow_token(caller, "reset_counts", found)
+        return self._engine.reset_counts(found, events, key=key)
+
     def release_holder(
         self,
         token: str,
@@ -905,6 +924,9 @@ class AsCaller:
 
     def purge(self, token: str) -> Purged:
         return self.plane.purge(token, caller=self.caller)
+
+    def reset_counts(self, token: str, events: Sequence[str], *, key: str | None = None) -> Token:
+        return self.plane.reset_counts(token, events, key=key, caller=self.caller)
 
     def release_holder(self, token: str, at: datetime | None = None) -> Token:
         return self.plane.release_holder(token, at, caller=self.caller)

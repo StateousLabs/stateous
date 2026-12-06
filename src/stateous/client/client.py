@@ -14,7 +14,7 @@ of the control plane: it speaks only HTTP."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, cast
 from urllib.parse import quote
@@ -341,6 +341,30 @@ class Client:
                 caller may not read (403).
         """
         return self._object("GET", f"/locks/{_segment(name)}", params=[("key", key)])
+
+    def reset_counts(
+        self, token: str, events: Sequence[str], *, key: str | None = None
+    ) -> dict[str, Any]:
+        """Start the count of each of `events` again: `count('x')` in a guard then counts
+        only the events `x` accepted after this call. Nothing moves.
+
+        Args:
+            token: The token's id. A child token is allowed.
+            events: One to 64 distinct names: events of the workflow, or Stateous's own
+                (`timeout`, `error`, `joined`, `holder_quiet`, `holder_back`,
+                `holder_lost`, `run_limit`).
+            key: An idempotency key, from 1 to 256 characters. The same key resets once.
+
+        Returns:
+            The token. A repeated `key` returns it unchanged.
+
+        Raises:
+            Refused: A name is unknown or repeated, the list is empty or too long
+                (`invalid_argument`), or the token ended (`token_not_active`).
+        """
+        headers = {} if key is None else {"Idempotency-Key": key}
+        path = f"/tokens/{_segment(token)}/counts/reset"
+        return self._object("POST", path, {"events": list(events)}, headers=headers)
 
     def release_holder(self, token: str, at: datetime | str | None = None) -> dict[str, Any]:
         """Fire `holder_lost` at a token: its holder is released from the task. With

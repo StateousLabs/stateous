@@ -1,5 +1,6 @@
-"""`stateous token ...`: start, fire, show, pause, resume, cancel and purge tokens over the
-control plane's HTTP API (see the docs, How-to guides > Steer tokens). The output is ASCII."""
+"""`stateous token ...`: start, fire, show, pause, resume, cancel, purge and reset the counts
+of tokens over the control plane's HTTP API (see the docs, How-to guides > Steer tokens). The
+output is ASCII."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ MOST_CHILDREN = 1000
 """The most children that `show` lists: the API's largest listing."""
 
 token_app = typer.Typer(
-    help="Act on tokens: start, fire, show, pause, resume, cancel, purge.",
+    help="Act on tokens: start, fire, show, pause, resume, cancel, purge, reset-counts.",
     no_args_is_help=True,
 )
 
@@ -153,6 +154,25 @@ def cancel(token: TokenId, url: Url = DEFAULT_URL) -> None:
     _steered(url, lambda client: client.cancel(token))
 
 
+@token_app.command("reset-counts")
+@reported
+def reset_counts(
+    token: TokenId,
+    events: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="EVENT...", help="The events whose count starts again.", show_default=False
+        ),
+    ],
+    key: Annotated[
+        str | None, typer.Option("--key", help="An idempotency key: the same key resets once.")
+    ] = None,
+    url: Url = DEFAULT_URL,
+) -> None:
+    """Start the count of events again: `count('x')` in a guard counts from now."""
+    _steered(url, lambda client: client.reset_counts(token, events, key=key))
+
+
 @token_app.command("purge")
 @reported
 def purge(token: TokenId, url: Url = DEFAULT_URL) -> None:
@@ -272,6 +292,10 @@ def _what(kind: str, data: dict[str, Any]) -> str:
             return f"took the lock {get('lock')} ({get('key')})"
         case "lock_released":
             return f"let go of the lock {get('lock')} ({get('key')})"
+        case "counts_reset":
+            names = data.get("events")
+            listed = cast("list[Any]", names) if isinstance(names, list) else ["?"]
+            return "counts reset: " + ", ".join(str(n) for n in listed)
         case "release_set":
             return f"release of {get('holder')} set for {_local(get('at'), '%Y-%m-%d %H:%M:%S')}"
         case "release_cancelled":
