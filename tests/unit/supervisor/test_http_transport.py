@@ -29,7 +29,7 @@ def test_a_codeless_error_is_refused_with_its_status_in_the_message() -> None:
         return httpx2.Response(401, text="<html>log in</html>")
 
     with pytest.raises(Refused) as refused:
-        asyncio.run(http(handler).note(1, "x", attempt=1))
+        asyncio.run(http(handler).note(1, "x", attempt=1, supervisor="w-1"))
 
     assert refused.value.code == "unexpected"
     assert refused.value.message.endswith("(HTTP 401)")
@@ -48,7 +48,7 @@ def test_a_retry_answer_is_not_reached(status: int, answer: Any) -> None:
         return httpx2.Response(status, json=answer)
 
     with pytest.raises(NotReached):
-        asyncio.run(http(handler).note(1, "x", attempt=1))
+        asyncio.run(http(handler).note(1, "x", attempt=1, supervisor="w-1"))
 
 
 def test_a_transport_error_is_not_reached() -> None:
@@ -70,8 +70,8 @@ def test_http_sends_the_headers_of_each_call() -> None:
     transport = http(handler, headers=lambda: {"Authorization": f"Bearer {next(tokens)}"})
 
     async def run() -> None:
-        await transport.note(1, "x", attempt=1)
-        await transport.note(1, "y", attempt=1)
+        await transport.note(1, "x", attempt=1, supervisor="w-1")
+        await transport.note(1, "y", attempt=1, supervisor="w-1")
 
     asyncio.run(run())
 
@@ -136,7 +136,7 @@ def test_a_gateway_that_says_later_is_not_reached(status: int) -> None:
         return httpx2.Response(status, text="slow down")
 
     with pytest.raises(NotReached):
-        asyncio.run(http(handler).note(1, "x", attempt=1))
+        asyncio.run(http(handler).note(1, "x", attempt=1, supervisor="w-1"))
 
 
 def test_headers_that_cannot_be_made_are_not_reached() -> None:
@@ -147,4 +147,4 @@ def test_headers_that_cannot_be_made_are_not_reached() -> None:
         raise OSError("the token service is down")
 
     with pytest.raises(NotReached, match="the token service is down"):
-        asyncio.run(http(handler, headers=expired).note(1, "x", attempt=1))
+        asyncio.run(http(handler, headers=expired).note(1, "x", attempt=1, supervisor="w-1"))

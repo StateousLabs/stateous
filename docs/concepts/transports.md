@@ -18,7 +18,7 @@ So Stateous keeps three things apart:
 
 ## How it works
 
-A supervisor makes six calls: `health`, `claim`, `report`, `heartbeat`, `note` and `set_memory`. A transport makes **one attempt** for each call. It returns the reply, or it raises one of two errors:
+A supervisor makes six calls: `health`, `claim`, `report`, `heartbeat`, `note` and `set_memory`. Each of `report`, `note` and `set_memory` carries the supervisor's name. A transport makes **one attempt** for each call. It returns the reply, or it raises one of two errors:
 
 - `Refused`: the control plane answered no. It has a stable `code`, for example `task_not_held`. To try again does not help.
 - `NotReached`: no answer came. The call may or may not have arrived.

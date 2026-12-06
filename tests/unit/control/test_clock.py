@@ -160,7 +160,9 @@ def test_a_retry_drops_the_timers_of_the_failed_attempt_but_keeps_the_timeout() 
     engine = started(clock)
     grant = claimed(engine)
     engine.report(grant.task, waiting_with_a_timer(), supervisor="box-1")
-    engine.report(grant.task, Outcome(kind="failed", error="CI: the build broke"))
+    engine.report(
+        grant.task, Outcome(kind="failed", error="CI: the build broke"), supervisor="box-1"
+    )
 
     clock.advance(minutes=10)
     assert engine.tick() == 0

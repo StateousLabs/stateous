@@ -42,11 +42,14 @@ class Transport(Protocol):
         """The ids among `tasks` that the supervisor no longer holds."""
         ...
 
-    async def note(self, task: int, text: str, *, attempt: int) -> None:
-        """One line of progress, for that attempt of the task."""
+    async def note(self, task: int, text: str, *, attempt: int, supervisor: str) -> None:
+        """One line of progress, for that attempt of the task, from the supervisor
+        that holds it."""
         ...
 
-    async def set_memory(self, task: int, key: str, value: Any, *, attempt: int) -> None:
+    async def set_memory(
+        self, task: int, key: str, value: Any, *, attempt: int, supervisor: str
+    ) -> None:
         """Save one key of the routine's memory. `None` deletes the key."""
         ...
 

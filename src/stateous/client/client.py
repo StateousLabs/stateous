@@ -282,22 +282,24 @@ class Client:
         event: str,
         payload: dict[str, Any] | None = None,
         *,
+        supervisor: str,
         attempt: int | None = None,
     ) -> dict[str, Any]:
         """Report the outcome of a task that waits. Its routine returned None, and
-        the work went on outside.
+        the work went on outside. Only the supervisor that holds the task may report it.
 
         Args:
             task: The task's id: `ctx.task` in the routine.
             event: The event's name.
             payload: The event's payload. None: no payload.
+            supervisor: The name of the supervisor that holds the task.
             attempt: The attempt that the report is for. The control plane refuses
                 the report (409) when the task is on a different attempt.
 
         Returns:
             The token after the event.
         """
-        body: dict[str, Any] = {"kind": "event", "event": event}
+        body: dict[str, Any] = {"kind": "event", "event": event, "supervisor": supervisor}
         if payload is not None:
             body["payload"] = payload
         if attempt is not None:

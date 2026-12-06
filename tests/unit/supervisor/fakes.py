@@ -49,6 +49,7 @@ class FakeApi:
         self.reports: dict[int, Outcome] = {}
         """Each task's last report, without its attempt (see `attempts`)."""
         self.attempts: list[tuple[str, int, int | None]] = []
+        self.supervisors: list[tuple[str, int, str]] = []
         """The attempt that each report, note and memory write named, in order."""
         self.lost: set[int] = set()
         self.refuse_reports = False
@@ -127,10 +128,17 @@ class FakeApi:
         return sorted(self.lost & set(tasks))
 
     async def note(
-        self, task: int, text: str, *, attempt: int, stop: asyncio.Event | None = None
+        self,
+        task: int,
+        text: str,
+        *,
+        attempt: int,
+        supervisor: str,
+        stop: asyncio.Event | None = None,
     ) -> None:
         await self._reach(stop)
         self.attempts.append(("note", task, attempt))
+        self.supervisors.append(("note", task, supervisor))
         await asyncio.sleep(self.note_delay)
         if self.refuse_notes:
             raise Refused("task_not_held", f"task {task} is not this supervisor's")
@@ -143,10 +151,12 @@ class FakeApi:
         value: Any,
         *,
         attempt: int,
+        supervisor: str,
         stop: asyncio.Event | None = None,
     ) -> None:
         await self._reach(stop)
         self.attempts.append(("memory", task, attempt))
+        self.supervisors.append(("memory", task, supervisor))
         self.calls.append(("memory", task, key, value))
 
     async def _reach(self, stop: asyncio.Event | None) -> None:

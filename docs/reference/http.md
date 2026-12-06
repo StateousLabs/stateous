@@ -191,7 +191,7 @@ The outcome of a task.
 | `context` | The routine's writes to the context, as a JSON object. Optional. |
 | `schedules` | The timers that the routine set: a list of `{"event", "payload", "after"}`. `after` is a duration, for example `"10m"`. Optional. |
 | `attempt` | The attempt that the report is for. Optional. |
-| `supervisor` | The supervisor that claimed the task. A report from outside, for a waiting task, has none. |
+| `supervisor` | The name of the supervisor that holds the task. Required. A missing or null name is `invalid_body` (422). A task that another supervisor holds is `task_not_held` (409). |
 
 The answer is the token after the outcome. An event that the state does not allow is refused with `event_not_allowed`.
 
@@ -202,6 +202,7 @@ One line of progress in the token's history.
 | Body field | Meaning |
 |---|---|
 | `text` | The note: 1 to 500 characters, after the spaces at its two ends are removed. Required. |
+| `supervisor` | The name of the supervisor that holds the task. Required. A missing or null name is `invalid_body` (422). |
 | `attempt` | The attempt that the note is for. Optional. |
 
 The answer is `204`.
@@ -214,6 +215,7 @@ Save one key of the routine's memory, at once.
 |---|---|
 | `key` | The key: 1 to 128 characters. Required. |
 | `value` | The value, as JSON. `null` deletes the key. Required. |
+| `supervisor` | The name of the supervisor that holds the task. Required. A missing or null name is `invalid_body` (422). |
 | `attempt` | The attempt that the write is for. Optional. |
 
 The answer is `204`.

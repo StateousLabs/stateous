@@ -231,7 +231,7 @@ def test_a_final_failure_with_no_error_transition_holds_until_resume_then_fails(
 def test_a_cancelled_token_stops_its_task_and_forgets_its_memory() -> None:
     engine = started()
     grant = claimed(engine)
-    engine.set_memory(grant.task, "dev", "s-1")
+    engine.set_memory(grant.task, "dev", "s-1", supervisor="box-1")
 
     token = engine.cancel("T-1")
 

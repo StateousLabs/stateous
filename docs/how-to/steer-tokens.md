@@ -79,7 +79,7 @@ context:
 23:43:51  #14  completed
 ```
 
-Here, `done` came from outside, so no supervisor took task 1. The history shows it as `cancelled`. A token that ended keeps its last state in the first line.
+Here, `done` was fired on the token, so no supervisor took task 1. The history shows it as `cancelled`. A token that ended keeps its last state in the first line.
 
 ## 4. Pause, resume or cancel
 
@@ -154,14 +154,16 @@ The client raises these errors, from `stateous.client`:
 
 ## Report the outcome of a waiting task
 
-A routine that returns `None` leaves its task waiting. The work goes on outside, for example in CI. When it ends, report the event with the task's id:
+A routine that returns `None` leaves its task waiting. The work goes on outside, for example in CI. When it ends, report the event with the task's id and the name of the supervisor that holds the task:
 
 ```python
 from stateous import Client
 
 with Client("http://cp.internal:8080") as c:
-    c.report(7, "passed", {"passed": 12, "failed": 0}, attempt=1)
+    c.report(7, "passed", {"passed": 12, "failed": 0}, supervisor="build-box-1", attempt=1)
 ```
+
+Only that supervisor can report the task. Another name is refused with `task_not_held` (409). The name is the one in the history line "took task".
 
 With `attempt=N`, the control plane refuses the report (409) when the task is not on attempt N. The task's id is `ctx.task` in the routine, and it is in the history.
 

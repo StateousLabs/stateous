@@ -114,7 +114,7 @@ When the token leaves the state, the supervisor cancels an `async def` routine a
 A routine returns one of these:
 
 - **An event.** The supervisor reports it, and the token moves.
-- **`None`.** The task waits. Someone outside reports the event later, for example a CI job or a person. See [Steer tokens](steer-tokens.md).
+- **`None`.** The task waits. The work goes on outside, for example in a CI job. The event is later reported with the name of the supervisor that holds the task. See [Steer tokens](steer-tokens.md).
 
 This routine starts work outside, and returns `None`:
 

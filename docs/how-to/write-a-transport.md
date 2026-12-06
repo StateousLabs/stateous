@@ -34,7 +34,7 @@ def over_queue(request: Request) -> CallingTransport:
     return CallingTransport(send, where="the jobs queue")
 ```
 
-Raise `NotReached` when no reply comes. The supervisor then sends the call again, with the same request id.
+Send the `supervisor` argument of `report`, `note` and `set_memory` in the call. The control plane refuses a call without it. Raise `NotReached` when no reply comes. The supervisor then sends the call again, with the same request id.
 
 ## 2. Write the control plane's side
 

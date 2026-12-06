@@ -25,7 +25,7 @@ The supervisor reports the **outcome** of the task. An outcome is one of three k
 | Outcome | When | What the control plane does |
 |---|---|---|
 | an event | The routine returned an event. | It checks the event, and moves the token. The task is `done`. |
-| waiting | The routine returned `None`. | The task waits. Someone outside reports its event later. |
+| waiting | The routine returned `None`. | The task waits. The supervisor that holds it reports its event later. |
 | failed | The routine raised an exception, or its outcome is not valid. See [Write a routine](../how-to/write-a-routine.md#5-fail-on-purpose). | It counts a failed attempt. |
 
 A failed attempt is not the end. When the state has retries left, the task is queued again, and the next claim is the next attempt. `retries=` counts failed attempts, not claims. `retries=2` on a state gives three attempts in all. After the last failed attempt, the token gets the event `error`. If no transition takes `error`, the token fails.
@@ -40,7 +40,7 @@ stateDiagram-v2
     queued --> claimed: a supervisor claims it
     claimed --> done: report of an event
     claimed --> waiting: the routine returns None
-    waiting --> done: report of an event from outside
+    waiting --> done: report of an event by its supervisor
     claimed --> queued: the attempt fails, retries are left
     claimed --> failed: the attempt fails, no retries are left
     queued --> cancelled: the token leaves the state
@@ -51,9 +51,9 @@ stateDiagram-v2
     cancelled --> [*]
 ```
 
-A failed attempt can also start from `waiting`, when the report from outside is a failure. A task is also cancelled when the token is cancelled.
+A failed attempt can also start from `waiting`, when the supervisor reports a failure. A task is also cancelled when the token is cancelled.
 
-An event from outside can move the token while its task is claimed or waiting. When the state emits that event, the task is `done`. When it does not, for example `timeout`, the task is `cancelled`.
+An event fired on the token can move it while its task is claimed or waiting. When the state emits that event, the task is `done`. When it does not, for example `timeout`, the task is `cancelled`.
 
 This is one task, from claim to report:
 

@@ -156,7 +156,7 @@ def test_a_supervisor_runs_a_workflow_against_a_real_control_plane(tmp_path: Pat
                 for e in history
                 if e["kind"] == "task_queued" and e["data"]["state"] == "review"
             ][-1]
-            client.report(review_task, "approved")
+            client.report(review_task, "approved", supervisor=supervisor.name)
             wait_for(status_is, client, "T-1", "completed")
             assert client.get("T-1")["context"]["note"] == "looked at it"
             other = client.history("T-2")

@@ -148,7 +148,9 @@ def test_a_report_from_another_supervisor_is_409(http: TestClient) -> None:
 def test_a_report_on_an_unknown_task_is_404(http: TestClient, task: int) -> None:
     claimed(http)
 
-    answer = http.post(f"/tasks/{task}/report", json={"kind": "event", "event": "done"})
+    answer = http.post(
+        f"/tasks/{task}/report", json={"kind": "event", "event": "done", "supervisor": "box-1"}
+    )
 
     assert answer.status_code == 404
     assert isinstance(answer.json()["error"], str)
@@ -167,13 +169,16 @@ def test_a_report_that_is_not_an_outcome_is_422(http: TestClient, body: dict[str
     assert isinstance(answer.json()["error"], str)
 
 
-def test_a_waiting_task_is_reported_later_from_outside(http: TestClient) -> None:
+def test_a_waiting_task_is_reported_later_by_the_supervisor_that_holds_it(http: TestClient) -> None:
     grant = claimed(http)
 
     waiting = http.post(
         f"/tasks/{grant['task']}/report", json={"kind": "waiting", "supervisor": "box-1"}
     )
-    later = http.post(f"/tasks/{grant['task']}/report", json={"kind": "event", "event": "done"})
+    later = http.post(
+        f"/tasks/{grant['task']}/report",
+        json={"kind": "event", "event": "done", "supervisor": "box-1"},
+    )
 
     assert waiting.json()["state"] == "coding"
     assert later.json()["state"] == "testing"
@@ -198,7 +203,9 @@ def test_a_heartbeat_with_wrong_task_ids_is_422(http: TestClient, tasks: object)
 def test_a_note_goes_into_the_history_without_its_spaces(http: TestClient) -> None:
     grant = claimed(http)
 
-    answer = http.post(f"/tasks/{grant['task']}/note", json={"text": "  tests run  "})
+    answer = http.post(
+        f"/tasks/{grant['task']}/note", json={"text": "  tests run  ", "supervisor": "box-1"}
+    )
 
     assert answer.status_code == 204
     history = http.get("/tokens/T-1/history").json()
@@ -210,13 +217,21 @@ def test_a_note_goes_into_the_history_without_its_spaces(http: TestClient) -> No
 def test_a_note_that_is_empty_or_too_long_is_422(http: TestClient, text: object) -> None:
     grant = claimed(http)
 
-    assert http.post(f"/tasks/{grant['task']}/note", json={"text": text}).status_code == 422
+    assert (
+        http.post(
+            f"/tasks/{grant['task']}/note", json={"text": text, "supervisor": "box-1"}
+        ).status_code
+        == 422
+    )
 
 
 def test_memory_is_saved_and_its_value_never_enters_the_history(http: TestClient) -> None:
     grant = claimed(http)
 
-    answer = http.put(f"/tasks/{grant['task']}/memory", json={"key": "dev", "value": "s-81"})
+    answer = http.put(
+        f"/tasks/{grant['task']}/memory",
+        json={"key": "dev", "value": "s-81", "supervisor": "box-1"},
+    )
 
     assert answer.status_code == 204
     history = http.get("/tokens/T-1/history").json()
@@ -228,9 +243,14 @@ def test_memory_is_saved_and_its_value_never_enters_the_history(http: TestClient
 
 def test_memory_set_to_null_deletes_the_key(http: TestClient) -> None:
     grant = claimed(http)
-    http.put(f"/tasks/{grant['task']}/memory", json={"key": "dev", "value": "s-81"})
+    http.put(
+        f"/tasks/{grant['task']}/memory",
+        json={"key": "dev", "value": "s-81", "supervisor": "box-1"},
+    )
 
-    answer = http.put(f"/tasks/{grant['task']}/memory", json={"key": "dev", "value": None})
+    answer = http.put(
+        f"/tasks/{grant['task']}/memory", json={"key": "dev", "value": None, "supervisor": "box-1"}
+    )
 
     assert answer.status_code == 204
     kinds = [e["kind"] for e in http.get("/tokens/T-1/history").json()]
@@ -249,9 +269,21 @@ def test_memory_without_a_key_or_a_value_is_422(http: TestClient, body: dict[str
 def test_a_note_or_memory_on_an_unknown_task_is_404(http: TestClient) -> None:
     claimed(http)
 
-    assert http.post("/tasks/999/note", json={"text": "x"}).status_code == 404
-    assert http.put("/tasks/999/memory", json={"key": "k", "value": 1}).status_code == 404
-    assert http.put(f"/tasks/{2**70}/memory", json={"key": "k", "value": 1}).status_code == 404
+    assert (
+        http.post("/tasks/999/note", json={"text": "x", "supervisor": "box-1"}).status_code == 404
+    )
+    assert (
+        http.put(
+            "/tasks/999/memory", json={"key": "k", "value": 1, "supervisor": "box-1"}
+        ).status_code
+        == 404
+    )
+    assert (
+        http.put(
+            f"/tasks/{2**70}/memory", json={"key": "k", "value": 1, "supervisor": "box-1"}
+        ).status_code
+        == 404
+    )
 
 
 # ── fallbacks: an engine error the API does not name answers with one sentence ──
@@ -322,11 +354,16 @@ def test_a_heartbeat_of_1000_tasks_is_accepted(http: TestClient) -> None:
 
 def test_a_note_or_memory_after_the_report_is_409(http: TestClient) -> None:
     grant = claimed(http)
-    reported = http.post(f"/tasks/{grant['task']}/report", json={"kind": "event", "event": "done"})
+    reported = http.post(
+        f"/tasks/{grant['task']}/report",
+        json={"kind": "event", "event": "done", "supervisor": "box-1"},
+    )
     assert reported.status_code == 200, reported.text
 
-    note = http.post(f"/tasks/{grant['task']}/note", json={"text": "late"})
-    memory = http.put(f"/tasks/{grant['task']}/memory", json={"key": "dev", "value": 1})
+    note = http.post(f"/tasks/{grant['task']}/note", json={"text": "late", "supervisor": "box-1"})
+    memory = http.put(
+        f"/tasks/{grant['task']}/memory", json={"key": "dev", "value": 1, "supervisor": "box-1"}
+    )
 
     assert (note.status_code, memory.status_code) == (409, 409)
     assert isinstance(note.json()["error"], str)
@@ -364,8 +401,10 @@ def test_a_note_or_memory_after_the_lease_ended_is_409(
     clock.now += DEFAULT_LEASE + timedelta(seconds=1)
     engine.tick()
 
-    note = http.post(f"/tasks/{grant['task']}/note", json={"text": "late"})
-    memory = http.put(f"/tasks/{grant['task']}/memory", json={"key": "dev", "value": 1})
+    note = http.post(f"/tasks/{grant['task']}/note", json={"text": "late", "supervisor": "box-1"})
+    memory = http.put(
+        f"/tasks/{grant['task']}/memory", json={"key": "dev", "value": 1, "supervisor": "box-1"}
+    )
 
     assert (note.status_code, memory.status_code) == (409, 409)
 
@@ -387,8 +426,13 @@ def test_a_late_report_note_or_memory_from_an_old_attempt_is_409(http: TestClien
 
     late = {"kind": "event", "event": "done", "supervisor": "box-1", "attempt": 1}
     report = http.post(f"/tasks/{task}/report", json=late)
-    note = http.post(f"/tasks/{task}/note", json={"text": "late", "attempt": 1})
-    memory = http.put(f"/tasks/{task}/memory", json={"key": "dev", "value": 1, "attempt": 1})
+    note = http.post(
+        f"/tasks/{task}/note", json={"text": "late", "attempt": 1, "supervisor": "box-1"}
+    )
+    memory = http.put(
+        f"/tasks/{task}/memory",
+        json={"key": "dev", "value": 1, "attempt": 1, "supervisor": "box-1"},
+    )
 
     assert (report.status_code, note.status_code, memory.status_code) == (409, 409, 409)
     assert {a.json()["code"] for a in (report, note, memory)} == {"attempt_over"}
@@ -401,8 +445,13 @@ def test_a_report_note_and_memory_of_the_current_attempt_are_accepted(http: Test
     grant = requeued(http)
     task = grant["task"]
 
-    note = http.post(f"/tasks/{task}/note", json={"text": "now", "attempt": 2})
-    memory = http.put(f"/tasks/{task}/memory", json={"key": "dev", "value": 1, "attempt": 2})
+    note = http.post(
+        f"/tasks/{task}/note", json={"text": "now", "attempt": 2, "supervisor": "box-1"}
+    )
+    memory = http.put(
+        f"/tasks/{task}/memory",
+        json={"key": "dev", "value": 1, "attempt": 2, "supervisor": "box-1"},
+    )
     body = {"kind": "event", "event": "done", "supervisor": "box-1", "attempt": 2}
     report = http.post(f"/tasks/{task}/report", json=body)
 
@@ -417,9 +466,46 @@ def test_an_attempt_that_is_not_a_whole_number_of_1_or_more_is_422(
     task = claimed(http)["task"]
 
     report = http.post(
-        f"/tasks/{task}/report", json={"kind": "event", "event": "done", "attempt": attempt}
+        f"/tasks/{task}/report",
+        json={"kind": "event", "event": "done", "attempt": attempt, "supervisor": "box-1"},
     )
-    note = http.post(f"/tasks/{task}/note", json={"text": "x", "attempt": attempt})
-    memory = http.put(f"/tasks/{task}/memory", json={"key": "k", "value": 1, "attempt": attempt})
+    note = http.post(
+        f"/tasks/{task}/note", json={"text": "x", "attempt": attempt, "supervisor": "box-1"}
+    )
+    memory = http.put(
+        f"/tasks/{task}/memory",
+        json={"key": "k", "value": 1, "attempt": attempt, "supervisor": "box-1"},
+    )
 
     assert (report.status_code, note.status_code, memory.status_code) == (422, 422, 422)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "/tasks/{task}/report", {"kind": "event", "event": "done"}),
+        ("POST", "/tasks/{task}/note", {"text": "x"}),
+        ("PUT", "/tasks/{task}/memory", {"key": "k", "value": 1}),
+    ],
+)
+def test_report_note_and_memory_without_supervisor_are_invalid_body(
+    http: TestClient, method: str, path: str, body: dict[str, Any]
+) -> None:
+    grant = claimed(http)
+    before = http.get("/tokens/T-1/history").json()
+
+    missing = http.request(method, path.format(task=grant["task"]), json=body)
+    null = http.request(method, path.format(task=grant["task"]), json={**body, "supervisor": None})
+
+    assert [(r.status_code, r.json()["code"]) for r in (missing, null)] == [
+        (422, "invalid_body")
+    ] * 2
+    assert http.get("/tokens/T-1/history").json() == before
+
+
+def test_a_wrong_supervisor_name_is_invalid_argument(http: TestClient) -> None:
+    grant = claimed(http)
+
+    answer = http.post(f"/tasks/{grant['task']}/note", json={"text": "x", "supervisor": ""})
+
+    assert (answer.status_code, answer.json()["code"]) == (422, "invalid_argument")

@@ -197,6 +197,20 @@ def test_the_report_notes_and_memory_writes_carry_the_grants_attempt() -> None:
     assert api.attempts == [("memory", 1, 3), ("note", 1, 3), ("report", 1, 3)]
 
 
+def test_the_supervisor_names_itself_on_every_note_and_memory_write() -> None:
+    @on_state(CODING)
+    async def coding(ctx: Context[Any]) -> done:
+        ctx.memory["dev"] = "s-1"
+        ctx.note("one")
+        return done()
+
+    api = FakeApi(grant(1, "coding"))
+
+    asyncio.run(run_until(make(api, coding), api.reported, 1))
+
+    assert api.supervisors == [("memory", 1, "box-1"), ("note", 1, "box-1")]
+
+
 def test_a_refused_note_is_logged_and_the_report_is_still_sent(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

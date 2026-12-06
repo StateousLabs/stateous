@@ -96,7 +96,7 @@ def test_an_unavailable_answer_with_a_code_is_logged_with_the_code_and_the_sente
     async def scenario() -> None:
         api = api_with(handler, [])
         try:
-            await api.note(7, "x", attempt=1)
+            await api.note(7, "x", attempt=1, supervisor="box-1")
         finally:
             await api.aclose()
 
@@ -119,7 +119,7 @@ def test_a_call_with_a_stop_event_that_is_not_set_waits_and_tries_again() -> Non
     async def scenario() -> None:
         api = api_with(handler, delays)
         try:
-            await api.note(7, "x", attempt=1, stop=asyncio.Event())
+            await api.note(7, "x", attempt=1, supervisor="box-1", stop=asyncio.Event())
         finally:
             await api.aclose()
 

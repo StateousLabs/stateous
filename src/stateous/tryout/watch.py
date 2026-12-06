@@ -107,16 +107,18 @@ class Watching:
         self._changed()
         return await self.inner.heartbeat(supervisor, tasks)
 
-    async def note(self, task: int, text: str, *, attempt: int) -> None:
+    async def note(self, task: int, text: str, *, attempt: int, supervisor: str) -> None:
         self._changed()
         step = self._step(task, attempt)
         if step is not None:
             step.notes.append(text)
-        await self.inner.note(task, text, attempt=attempt)
+        await self.inner.note(task, text, attempt=attempt, supervisor=supervisor)
 
-    async def set_memory(self, task: int, key: str, value: Any, *, attempt: int) -> None:
+    async def set_memory(
+        self, task: int, key: str, value: Any, *, attempt: int, supervisor: str
+    ) -> None:
         self._changed()
-        await self.inner.set_memory(task, key, value, attempt=attempt)
+        await self.inner.set_memory(task, key, value, attempt=attempt, supervisor=supervisor)
 
     async def aclose(self) -> None:
         await self.inner.aclose()

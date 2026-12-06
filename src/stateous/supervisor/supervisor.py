@@ -129,7 +129,13 @@ class Api(Protocol):
     ) -> list[int]: ...
 
     async def note(
-        self, task: int, text: str, *, attempt: int, stop: asyncio.Event | None = None
+        self,
+        task: int,
+        text: str,
+        *,
+        attempt: int,
+        supervisor: str,
+        stop: asyncio.Event | None = None,
     ) -> None: ...
 
     async def set_memory(
@@ -139,6 +145,7 @@ class Api(Protocol):
         value: Any,
         *,
         attempt: int,
+        supervisor: str,
         stop: asyncio.Event | None = None,
     ) -> None: ...
 
@@ -565,12 +572,21 @@ class Supervisor:
             if message.kind == "memory":
                 key, value = message.body["key"], message.body["value"]
                 await self.api.set_memory(
-                    message.task, key, value, attempt=message.attempt, stop=self._stopping
+                    message.task,
+                    key,
+                    value,
+                    attempt=message.attempt,
+                    supervisor=self.name,
+                    stop=self._stopping,
                 )
             else:
                 text = message.body["text"]
                 await self.api.note(
-                    message.task, text, attempt=message.attempt, stop=self._stopping
+                    message.task,
+                    text,
+                    attempt=message.attempt,
+                    supervisor=self.name,
+                    stop=self._stopping,
                 )
         except GaveUp:
             log.warning(

@@ -366,13 +366,13 @@ class ControlPlane:
         task: int,
         outcome: Outcome,
         *,
-        supervisor: str | None = None,
+        supervisor: str,
         attempt: int | None = None,
         scope: Scope = None,
         caller: object = None,
     ) -> Fired:
-        """The outcome of a task: from its supervisor, or (without `supervisor`) from
-        outside. A task of another scope is `TaskNotFound`."""
+        """The outcome of a task, from the supervisor that holds it. A task of another
+        scope is `TaskNotFound`."""
         self._task_in_scope(task, scope, caller)
         self._allow_task(caller, "report", task)
         return self._engine.report(task, outcome, supervisor=supervisor, attempt=attempt)
@@ -405,6 +405,7 @@ class ControlPlane:
         task: int,
         text: str,
         *,
+        supervisor: str,
         attempt: int | None = None,
         scope: Scope = None,
         caller: object = None,
@@ -412,7 +413,7 @@ class ControlPlane:
         """One line of progress in the token's history."""
         self._task_in_scope(task, scope, caller)
         self._allow_task(caller, "note", task)
-        self._engine.note(task, text, attempt=attempt)
+        self._engine.note(task, text, supervisor=supervisor, attempt=attempt)
 
     def set_memory(
         self,
@@ -420,6 +421,7 @@ class ControlPlane:
         key: str,
         value: Any,
         *,
+        supervisor: str,
         attempt: int | None = None,
         scope: Scope = None,
         caller: object = None,
@@ -427,7 +429,7 @@ class ControlPlane:
         """Save one key of the routine's memory for the task's token and state."""
         self._task_in_scope(task, scope, caller)
         self._allow_task(caller, "memory", task)
-        self._engine.set_memory(task, key, value, attempt=attempt)
+        self._engine.set_memory(task, key, value, supervisor=supervisor, attempt=attempt)
 
     # ── scopes ──────────────────────────────────────────────────────────
 
@@ -769,7 +771,7 @@ class AsCaller:
         task: int,
         outcome: Outcome,
         *,
-        supervisor: str | None = None,
+        supervisor: str,
         attempt: int | None = None,
     ) -> Fired:
         return self.plane.report(
@@ -779,11 +781,15 @@ class AsCaller:
     def heartbeat(self, supervisor: str, tasks: Collection[int]) -> list[int]:
         return self.plane.heartbeat(supervisor, tasks, caller=self.caller)
 
-    def note(self, task: int, text: str, *, attempt: int | None = None) -> None:
-        self.plane.note(task, text, attempt=attempt, caller=self.caller)
+    def note(self, task: int, text: str, *, supervisor: str, attempt: int | None = None) -> None:
+        self.plane.note(task, text, supervisor=supervisor, attempt=attempt, caller=self.caller)
 
-    def set_memory(self, task: int, key: str, value: Any, *, attempt: int | None = None) -> None:
-        self.plane.set_memory(task, key, value, attempt=attempt, caller=self.caller)
+    def set_memory(
+        self, task: int, key: str, value: Any, *, supervisor: str, attempt: int | None = None
+    ) -> None:
+        self.plane.set_memory(
+            task, key, value, supervisor=supervisor, attempt=attempt, caller=self.caller
+        )
 
 
 def _scope_keys(scope: Sequence[str]) -> tuple[str, ...]:

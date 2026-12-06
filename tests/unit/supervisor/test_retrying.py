@@ -49,10 +49,12 @@ class Flaky:
         await self._attempt()
         return []
 
-    async def note(self, task: int, text: str, *, attempt: int) -> None:
+    async def note(self, task: int, text: str, *, attempt: int, supervisor: str) -> None:
         await self._attempt()
 
-    async def set_memory(self, task: int, key: str, value: Any, *, attempt: int) -> None:
+    async def set_memory(
+        self, task: int, key: str, value: Any, *, attempt: int, supervisor: str
+    ) -> None:
         await self._attempt()
 
     async def aclose(self) -> None:
@@ -73,7 +75,7 @@ def test_retrying_tries_a_not_reached_call_again_then_succeeds(
     transport = Flaky(NotReached("the broker is down"), NotReached("the broker is down"))
     delays: list[float] = []
 
-    asyncio.run(retrying(transport, delays).note(1, "x", attempt=1))
+    asyncio.run(retrying(transport, delays).note(1, "x", attempt=1, supervisor="w-1"))
 
     assert (transport.calls, delays) == (3, [1.0, 2.0])
     assert caplog.messages == [
@@ -88,7 +90,7 @@ def test_retrying_gives_up_when_stop_is_set() -> None:
     stop.set()
 
     with pytest.raises(GaveUp):
-        asyncio.run(retrying(transport, []).note(1, "x", attempt=1, stop=stop))
+        asyncio.run(retrying(transport, []).note(1, "x", attempt=1, supervisor="w-1", stop=stop))
 
     assert transport.calls == 1
 

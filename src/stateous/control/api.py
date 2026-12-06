@@ -137,16 +137,18 @@ class Served(Protocol):
         task: int,
         outcome: Outcome,
         *,
-        supervisor: str | None = None,
+        supervisor: str,
         attempt: int | None = None,
     ) -> Fired: ...
 
     def heartbeat(self, supervisor: str, tasks: Collection[int]) -> list[int]: ...
 
-    def note(self, task: int, text: str, *, attempt: int | None = None) -> None: ...
+    def note(
+        self, task: int, text: str, *, supervisor: str, attempt: int | None = None
+    ) -> None: ...
 
     def set_memory(
-        self, task: int, key: str, value: Any, *, attempt: int | None = None
+        self, task: int, key: str, value: Any, *, supervisor: str, attempt: int | None = None
     ) -> None: ...
 
 
@@ -268,8 +270,8 @@ def create_app(
     async def report(request: Request) -> Response:
         task = _task(request)
         body = await body_of(request)
-        named = body.pop("supervisor", None)
-        supervisor = None if named is None else checks.supervisor_name(named)
+        supervisor = checks.required_supervisor(body)
+        body.pop("supervisor")
         outcome = Outcome.from_json(body)
         fired = await run_in_threadpool(
             lambda: on(request).report(task, outcome, supervisor=supervisor)
@@ -286,18 +288,24 @@ def create_app(
     async def note(request: Request) -> Response:
         task = _task(request)
         body = await body_of(request)
+        supervisor = checks.required_supervisor(body)
         text, attempt = checks.note_text(body.get("text")), checks.attempt(body.get("attempt"))
-        await run_in_threadpool(lambda: on(request).note(task, text, attempt=attempt))
+        await run_in_threadpool(
+            lambda: on(request).note(task, text, supervisor=supervisor, attempt=attempt)
+        )
         return Response(status_code=204)
 
     async def memory(request: Request) -> Response:
         task = _task(request)
         body = await body_of(request)
+        supervisor = checks.required_supervisor(body)
         key = checks.name(body.get("key"), "key", code="invalid_payload")
         if "value" not in body:
             raise Problem(422, "memory needs a 'value'; null deletes the key", "invalid_body")
         value, attempt = body["value"], checks.attempt(body.get("attempt"))
-        await run_in_threadpool(lambda: on(request).set_memory(task, key, value, attempt=attempt))
+        await run_in_threadpool(
+            lambda: on(request).set_memory(task, key, value, supervisor=supervisor, attempt=attempt)
+        )
         return Response(status_code=204)
 
     routes = [

@@ -70,9 +70,11 @@ def test_a_task_of_another_scope_is_not_found(plane: ControlPlane) -> None:
     assert grant is not None
 
     with pytest.raises(TaskNotFound):
-        plane.note(grant.task, "x", caller="u2")
+        plane.note(grant.task, "x", caller="u2", supervisor="box-1")
     with pytest.raises(TaskNotFound):
-        plane.report(grant.task, Outcome(kind="event", event="stuck"), caller="u2")
+        plane.report(
+            grant.task, Outcome(kind="event", event="stuck"), caller="u2", supervisor="box-1"
+        )
     assert plane.heartbeat("box", [grant.task], caller="u2") == [grant.task]
     assert plane.heartbeat("box", [grant.task], caller="u1") == []
 

@@ -70,9 +70,9 @@ def test_a_report_is_checked_with_the_tasks_labels(plane: ControlPlane) -> None:
     with pytest.raises(Forbidden):
         plane.report(grant.task, outcome, supervisor="box-1", caller="u2")
     with pytest.raises(Forbidden):
-        plane.note(grant.task, "x", caller="u2")
+        plane.note(grant.task, "x", caller="u2", supervisor="box-1")
     with pytest.raises(Forbidden):
-        plane.set_memory(grant.task, "k", "v", caller="u2")
+        plane.set_memory(grant.task, "k", "v", caller="u2", supervisor="box-1")
 
     plane.report(grant.task, outcome, supervisor="box-1", caller="u1")
     assert plane.get("T-1").status == "completed"
@@ -82,7 +82,7 @@ def test_an_unknown_task_is_still_not_found(plane: ControlPlane) -> None:
     from stateous import TaskNotFound
 
     with pytest.raises(TaskNotFound):
-        plane.note(999, "x", caller="u2")
+        plane.note(999, "x", caller="u2", supervisor="box-1")
 
 
 def test_a_refused_heartbeat_task_is_lost_and_not_renewed(plane: ControlPlane) -> None:

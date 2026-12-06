@@ -255,14 +255,14 @@ Scheduled. Every 30 seconds, while the supervisor has running routines.
 
 **Trigger**
 
-Event-initiated: a routine returned or raised. Also actor-initiated: someone outside reports the event of a waiting task, with `Client.report` or `POST /tasks/{id}/report`.
+Event-initiated: a routine returned or raised. Also actor-initiated: someone reports the event of a waiting task for the supervisor that holds it, with `Client.report(supervisor=...)` or `POST /tasks/{id}/report`.
 
 **Steps**
 
 1. While the routine runs, each note and memory write goes to the outbox, then to the control plane, in order.
 2. The supervisor turns the result into an outcome: an event, `waiting` for `None`, or `failed` for an exception or a bad result.
 3. It waits until the notes and memory writes are sent. Then it writes the report to the outbox, and sends it with the attempt of its grant.
-4. The control plane checks that the task is still worked on, by this supervisor, on this attempt.
+4. The control plane checks that the task is still worked on, by the supervisor that the report names, on this attempt.
 5. `failed`: it counts a failed attempt. It queues the task again while retries are left. Else the token gets the event `error`, or fails.
 6. `waiting`: it saves the context changes and the timers, and the task waits.
 7. An event: it checks the event and the payload, and chooses the transition with the changed context. A paused token holds the event.
@@ -271,7 +271,7 @@ Event-initiated: a routine returned or raised. Also actor-initiated: someone out
 
 **Actors**
 
-- Human: a person outside who reports a waiting task.
+- Human: a person who reports a waiting task for its supervisor.
 - AI: an agent in the routine, when the routine runs one.
 - System: the routine, the supervisor, the outbox, the control plane, the database.
 
@@ -289,6 +289,7 @@ Event-initiated: a routine returned or raised. Also actor-initiated: someone out
 | an attempt that is over | HTTP 409, `attempt_over`. Log: `task 2 of TICKET-1: the control plane refused the report: ...`. The supervisor drops it. |
 | a task that this supervisor does not hold now | HTTP 409, `task_not_held`, for example after the lease ended and the task was queued again. The supervisor sends a heartbeat to check, then drops the report. |
 | no such task | HTTP 404, `task_not_found`. The supervisor drops the report. |
+| a report, note or memory write without `supervisor` | HTTP 422, `invalid_body`. Nothing changes. |
 | a bad context change | HTTP 422, `invalid_context`. The supervisor reports a failure. |
 | no answer | Log: `...; trying again in 1s`, then 2, 4, 8, 16 and 30 seconds. The report stays in the outbox. |
 | no answer at a stop | Log: `task 2 of TICKET-1: the control plane cannot be reached; the report stays in the outbox for the next start`. |
@@ -297,7 +298,7 @@ Event-initiated: a routine returned or raised. Also actor-initiated: someone out
 
 | | Fields |
 |---|---|
-| In | `kind` (`event`, `waiting`, `failed`), `event`, `payload`, `error`, `context` (the routine's writes), `schedules` (`event`, `payload`, `after`), `attempt`, `supervisor`. |
+| In | `kind` (`event`, `waiting`, `failed`), `event`, `payload`, `error`, `context` (the routine's writes), `schedules` (`event`, `payload`, `after`), `attempt`, `supervisor` (required, as for a note and a memory write). |
 | Out | The token: `context`, `state`, `visit`, `status`. `tasks.status`. New rows of `timers`. The answer: the token. |
 
 ## Lease expiry
