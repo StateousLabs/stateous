@@ -19,7 +19,7 @@ So Stateous gives two small tools, and no tenancy model. Your code decides how t
 - A claim with labels takes only a task whose token has each of them. A claim with no labels takes any task.
 - A list of tokens can filter by labels. Notices and "task ready" carry the labels.
 
-**The authorizer.** `ControlPlane(..., authorize=fn)` calls `fn(caller, action, labels)` for each call. It returns True to allow. A refusal raises `Forbidden`, with the code `forbidden`; over HTTP it is 403.
+**The authorizer.** `ControlPlane(..., authorize=fn)` calls `fn(caller, action, labels)` for each call, or `fn(caller, action, labels, target)` (see the target below). It returns True to allow. A refusal raises `Forbidden`, with the code `forbidden`; over HTTP it is 403.
 
 | Action | Labels that it gets |
 |---|---|
@@ -33,6 +33,31 @@ So Stateous gives two small tools, and no tenancy model. Your code decides how t
 | `purge` | The labels of the token, read under its lock in the transaction of the purge. The authorizer runs while the purge holds the lock of the token's family. So it must not call the same control plane for that token: the call would wait for that lock until `lock_timeout`. A purge of a token that is not there in the call's scope is not checked: it deletes nothing. |
 
 An authorizer that allows each action that it does not name also allows `purge`, which came in 0.6.0. Name `purge` in your authorizer.
+
+**The target.** An authorizer may take a fourth parameter: `fn(caller, action, labels, target)`. `target` is a frozen `Target`, exported from `stateous`. A function with three parameters works as before. The control plane counts the parameters once, when it is made. Any other number raises `TypeError`.
+
+| Field | What it holds |
+|---|---|
+| `token` | The token that the call acts on, or whose task it acts on. None for `claim`. |
+| `state` | The token's state. For a task action, the task's state; for a collector task, `@event:<name>`. None for `start`, `purge` and a list read. |
+| `holder` | The holder of the token's current task (claimed, waiting or reserved). None when no one holds it. |
+| `caller_holder` | `holder_of(caller, supervisor)`, for `claim`, `heartbeat`, `report`, `note` and `memory`. None otherwise. |
+| `states` | `claim`: the states and `@event:` names that it asks for. Empty otherwise. |
+| `event` | `fire`: the event's name. None otherwise. |
+| `events` | `reset_counts`: the event names. Empty otherwise. |
+
+A `claim` is checked once, before any task is chosen. An allowed claim still takes only tasks that match its states and labels. A `read` of a holder or a lock has an empty target. A `purge` reads its target under the family's lock, like its labels.
+
+```python
+def own_device(caller, action, labels, target):
+    """A release is allowed only for the device that holds the task."""
+    return action != "release" or caller == target.holder
+
+
+plane = ControlPlane(
+    graph, database=url, authorize=own_device, holder_of=lambda caller, name: caller
+)
+```
 
 **Ids for each scope.** `ControlPlane(..., scope=["user"])` names the labels of a scope, at most 4. A token id is then unique only within those labels' values: user u1 and user u2 can both have `T-1`.
 

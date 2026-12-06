@@ -9,6 +9,7 @@ supervisors. `stateous serve` is a small program on top of it.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -21,7 +22,14 @@ from typing import Any, Literal, cast, overload
 
 from sqlalchemy.engine import Engine as Database
 
-from stateous.control.access import Action, Authorize, HolderOf
+from stateous.control.access import (
+    Action,
+    Authorize,
+    Authorize3,
+    Authorize4,
+    HolderOf,
+    Target,
+)
 from stateous.control.clock import LOST, TICK_EVERY, Clock
 from stateous.control.engine import (
     DEFAULT_LEASE,
@@ -31,6 +39,7 @@ from stateous.control.engine import (
     HistoryEntry,
     Purged,
     RecordedGraph,
+    TaskInfo,
     Token,
     check_holder,
     check_limit,
@@ -95,8 +104,11 @@ class ControlPlane:
     namespace raises `DatabaseHeld`. A different structure of the workflow on record,
     with tokens still active or paused, raises `GraphConflict`.
 
-    `authorize(caller, action, labels)` decides each call; a refusal raises
-    `Forbidden`. Each call takes the keyword `caller`, which the transport gives.
+    `authorize(caller, action, labels)` or `authorize(caller, action, labels, target)`
+    decides each call; a refusal raises `Forbidden`. The control plane counts the
+    parameters once, here: any other number is a `TypeError`. `target` is a `Target`:
+    the token, its state and holder, the caller's holder, and the claim's states or the
+    event of the call. Each call takes the keyword `caller`, which the transport gives.
     With no authorizer, every call is allowed.
 
     `holder_of(caller, supervisor)` names the holder of each task call: who holds the
@@ -134,7 +146,7 @@ class ControlPlane:
     ) -> None:
         if problem := duration_problem(quiet_after):
             raise ValueError(f"quiet_after: {problem}")
-        self._authorize = authorize
+        self._authorize = _four_parameters(authorize)
         self._holder_of = holder_of
         self._scope_keys = _scope_keys(scope)
         self._scope_of = scope_of
@@ -243,11 +255,11 @@ class ControlPlane:
             check_start_key(key)
         made = token if token is not None else new_id()
         found = self._start_key(made, labels or {}, scope, caller)
-        self._allow(caller, "start", labels or {})
+        self._allow(caller, "start", labels or {}, Target())
         start_key = None if key is None else (digest_of(found) or "", key)
         started = self._engine.start(found, context, labels=labels, start_key=start_key)
         if started.labels != dict(labels or {}):
-            self._allow(caller, "read", started.labels)
+            self._allow(caller, "read", started.labels, _target_of(started))
         return started
 
     def known_start_key(
@@ -283,7 +295,7 @@ class ControlPlane:
     def get(self, token: str, *, scope: Scope = None, caller: object = None) -> Token:
         """The token. Raises `TokenNotFound`, also for a token of another scope."""
         found = self._engine.get(self._key(token, scope, caller))
-        self._allow(caller, "read", found.labels)
+        self._allow(caller, "read", found.labels, _target_of(found))
         return found
 
     def tokens(
@@ -316,7 +328,11 @@ class ControlPlane:
             page = self._engine.tokens(
                 status=status, limit=LIST_PAGE, parent=parent_key, labels=wanted, after=after
             )
-            allowed.extend(t for t in page if self._authorize(caller, "read", t.labels))
+            allowed.extend(
+                t
+                for t in page
+                if self._authorize(caller, "read", t.labels, Target(token=t.token, holder=t.holder))
+            )
             if len(page) < LIST_PAGE:
                 break
             after = page[-1]
@@ -327,7 +343,7 @@ class ControlPlane:
     ) -> list[HistoryEntry]:
         """The ledger of the token, oldest first."""
         key = self._key(token, scope, caller)
-        self._allow(caller, "read", self._engine.get(key).labels)
+        self._allow_token(caller, "read", key)
         return self._engine.history(key)
 
     def fire(
@@ -343,7 +359,7 @@ class ControlPlane:
         """Fire `event` on `token` from outside. With `key`: a second call with the
         same key changes nothing and answers `duplicate`."""
         found = self._key(token, scope, caller)
-        self._allow_token(caller, "fire", found)
+        self._allow_token(caller, "fire", found, event=event)
         return self._engine.fire(found, event, payload, key=key)
 
     def pause(self, token: str, *, scope: Scope = None, caller: object = None) -> Token:
@@ -376,7 +392,13 @@ class ControlPlane:
             return Purged(token, 0)
         if self._authorize is None:
             return self._engine.purge(found)
-        return self._engine.purge(found, check=lambda labels: self._allow(caller, "purge", labels))
+
+        def allow(
+            labels: dict[str, str], token_id: str, state: str | None, holder: str | None
+        ) -> None:
+            self._allow(caller, "purge", labels, Target(token=token_id, state=state, holder=holder))
+
+        return self._engine.purge(found, check=allow)
 
     def reset_counts(
         self,
@@ -394,7 +416,7 @@ class ControlPlane:
         64 names, a repeated or unknown name), `TokenNotActive`. The authorizer checks
         `reset_counts` with the token's labels."""
         found = self._key(token, scope, caller)
-        self._allow_token(caller, "reset_counts", found)
+        self._allow_token(caller, "reset_counts", found, events=tuple(events))
         return self._engine.reset_counts(found, events, key=key)
 
     def release_holder(
@@ -438,8 +460,12 @@ class ControlPlane:
         if wanted is None:  # the labels name another scope: no token can match
             return ReleaseAll()
 
-        def allow(token_labels: dict[str, str]) -> None:
-            self._allow(caller, "release", token_labels)
+        def allow(
+            token_labels: dict[str, str], token_id: str, state: str | None, held_by: str | None
+        ) -> None:
+            self._allow(
+                caller, "release", token_labels, Target(token=token_id, state=state, holder=held_by)
+            )
 
         check = None if self._authorize is None else allow
         return self._engine.release_all(holder, wanted, check=check)
@@ -470,11 +496,12 @@ class ControlPlane:
         wanted = self._with_scope(labels, self._scope(scope, caller))
         if wanted is None:
             # The labels name another scope: nothing can match, but the claim is contact.
-            self._allow(caller, "claim", dict(labels or {}))
-            self._engine.touch(self.holder_for(supervisor, caller=caller))
+            holder = self.holder_for(supervisor, caller=caller)
+            self._allow(caller, "claim", dict(labels or {}), _claim_target(states, holder))
+            self._engine.touch(holder)
             return None
-        self._allow(caller, "claim", wanted)
         holder = self.holder_for(supervisor, caller=caller)
+        self._allow(caller, "claim", wanted, _claim_target(states, holder))
         return self._engine.claim(
             supervisor, states, holder=holder, request=request, labels=wanted or None
         )
@@ -503,8 +530,8 @@ class ControlPlane:
         """The outcome of a task, from the supervisor that holds it. A task of another
         scope is `TaskNotFound`."""
         self._task_in_scope(task, scope, caller)
-        self._allow_task(caller, "report", task)
         holder = self.holder_for(supervisor, caller=caller)
+        self._allow_task(caller, "report", task, holder)
         return self._engine.report(
             task, outcome, supervisor=supervisor, holder=holder, attempt=attempt
         )
@@ -526,9 +553,13 @@ class ControlPlane:
         if self._authorize is None:
             lost = set(self._engine.heartbeat(supervisor, tasks, holder=holder))
             return sorted(lost | outside)
-        labels = self._engine.task_labels(tasks)
+        infos = self._engine.task_infos(tasks)
         check = self._authorize
-        refused = {t for t, found in labels.items() if not check(caller, "heartbeat", found)}
+        refused = {
+            t
+            for t, info in infos.items()
+            if not check(caller, "heartbeat", info.labels, _task_target(info, holder))
+        }
         allowed = [t for t in tasks if t not in refused]
         lost = set(self._engine.heartbeat(supervisor, allowed, holder=holder))
         return sorted(lost | refused | outside)
@@ -545,8 +576,8 @@ class ControlPlane:
     ) -> None:
         """One line of progress in the token's history."""
         self._task_in_scope(task, scope, caller)
-        self._allow_task(caller, "note", task)
         holder = self.holder_for(supervisor, caller=caller)
+        self._allow_task(caller, "note", task, holder)
         self._engine.note(task, text, supervisor=supervisor, holder=holder, attempt=attempt)
 
     def set_memory(
@@ -562,8 +593,8 @@ class ControlPlane:
     ) -> None:
         """Save one key of the routine's memory for the task's token and state."""
         self._task_in_scope(task, scope, caller)
-        self._allow_task(caller, "memory", task)
         holder = self.holder_for(supervisor, caller=caller)
+        self._allow_task(caller, "memory", task, holder)
         self._engine.set_memory(
             task, key, value, supervisor=supervisor, holder=holder, attempt=attempt
         )
@@ -575,7 +606,7 @@ class ControlPlane:
         quiet and has no tasks."""
         in_scope = self._scope(scope, caller)
         scoped = None if in_scope is None or isinstance(in_scope, AllScopes) else in_scope
-        self._allow(caller, "read", scoped or {})
+        self._allow(caller, "read", scoped or {}, Target())
         digests = None if scoped is None else {scope_digest(scoped)}
         contact, tasks = self._engine.holder_view(holder, digests=digests)
         return Holder(
@@ -593,7 +624,7 @@ class ControlPlane:
         in_scope = self._scope(scope, caller)
         if isinstance(in_scope, AllScopes):
             raise InvalidArgument("locks are kept for each scope; give scope= with its values")
-        self._allow(caller, "read", in_scope or {})
+        self._allow(caller, "read", in_scope or {}, Target())
         digest = "" if in_scope is None else scope_digest(in_scope)
         return self._engine.lock_state(name, key, digest=digest)
 
@@ -702,20 +733,33 @@ class ControlPlane:
 
     # ── who may do what ─────────────────────────────────────────────────
 
-    def _allow(self, caller: object, action: Action, labels: Mapping[str, str]) -> None:
-        if self._authorize is not None and not self._authorize(caller, action, labels):
+    def _allow(
+        self, caller: object, action: Action, labels: Mapping[str, str], target: Target
+    ) -> None:
+        if self._authorize is not None and not self._authorize(caller, action, labels, target):
             raise Forbidden(f"the caller may not {action} with the labels {dict(labels)}")
 
-    def _allow_token(self, caller: object, action: Action, token: str) -> None:
+    def _allow_token(
+        self,
+        caller: object,
+        action: Action,
+        token: str,
+        *,
+        event: str | None = None,
+        events: tuple[str, ...] = (),
+    ) -> None:
         if self._authorize is not None:
-            self._allow(caller, action, self._engine.get(token).labels)
+            found = self._engine.get(token)
+            self._allow(caller, action, found.labels, _target_of(found, event=event, events=events))
 
-    def _allow_task(self, caller: object, action: Action, task: int) -> None:
+    def _allow_task(self, caller: object, action: Action, task: int, caller_holder: str) -> None:
         """An unknown task is left to the engine: it raises `TaskNotFound`."""
         if self._authorize is not None:
-            found = self._engine.task_labels([task])
+            found = self._engine.task_infos([task])
             if task in found:
-                self._allow(caller, action, found[task])
+                self._allow(
+                    caller, action, found[task].labels, _task_target(found[task], caller_holder)
+                )
 
     # ── the clock ───────────────────────────────────────────────────────
 
@@ -993,3 +1037,48 @@ def _scope_keys(scope: Sequence[str]) -> tuple[str, ...]:
         if not re.fullmatch(LABEL_KEY, key):
             raise ValueError(f"the scope key {key!r} is not a label key")
     return keys
+
+
+def _four_parameters(authorize: Authorize | None) -> Authorize4 | None:
+    """The authorizer as a four-parameter function: one with three parameters (0.6) is
+    wrapped. Any other number of parameters is a `TypeError`."""
+    if authorize is None:
+        return None
+    try:
+        parameters = list(inspect.signature(authorize).parameters.values())
+    except (TypeError, ValueError):
+        parameters = []
+    positional = [p for p in parameters if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    variadic = any(p.kind is p.VAR_POSITIONAL for p in parameters)
+    if variadic or len(positional) not in (3, 4):
+        raise TypeError(
+            "authorize takes 3 or 4 parameters: (caller, action, labels) "
+            "or (caller, action, labels, target)"
+        )
+    if len(positional) == 4:
+        return cast("Authorize4", authorize)
+    three = cast("Authorize3", authorize)
+
+    def four(caller: object, action: Action, labels: Mapping[str, str], target: Target) -> bool:
+        return three(caller, action, labels)
+
+    return four
+
+
+def _target_of(found: Token, *, event: str | None = None, events: tuple[str, ...] = ()) -> Target:
+    """The target of an action on a token."""
+    return Target(
+        token=found.token, state=found.state, holder=found.holder, event=event, events=events
+    )
+
+
+def _task_target(info: TaskInfo, caller_holder: str) -> Target:
+    """The target of an action on a task."""
+    return Target(
+        token=info.token, state=info.state, holder=info.holder, caller_holder=caller_holder
+    )
+
+
+def _claim_target(states: Collection[str], caller_holder: str) -> Target:
+    """The target of a claim: no token yet."""
+    return Target(states=tuple(states), caller_holder=caller_holder)

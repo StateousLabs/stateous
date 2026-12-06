@@ -42,6 +42,7 @@ def test_the_public_names_are_the_contracts() -> None:
         "SchemaNotReady",
         "ScopeConflict",
         "StateRef",
+        "Target",
         "TaskNotFound",
         "TaskNotHeld",
         "TaskRef",

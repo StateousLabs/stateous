@@ -501,7 +501,7 @@ Actor-initiated. A person or a program calls `release_holder`, `cancel_release` 
 
 **Steps**
 
-1. `release_holder` and `cancel_release`: the authorizer checks `release` first, with the token's labels. Then refuse a token that is not active. Then refuse a token with no task that has a holder. Then refuse a state with no transition on `holder_lost`.
+1. `release_holder` and `cancel_release`: the authorizer checks `release` first, with the token's labels and its target (token, state, holder). Then refuse a token that is not active. Then refuse a token with no task that has a holder. Then refuse a state with no transition on `holder_lost`.
 2. `release_holder` with no time: fire `holder_lost` with `reason: "released"` at once. With a time that has a zone: cancel the token's pending release timer, add one tied to the current visit, and record `release_set`.
 3. `cancel_release`: cancel the pending release timer and record `release_cancelled`. With none pending, change nothing.
 4. `release_all`: refuse a holder that is not 1 to 256 characters. Replace the row in `released_holders` for the holder and equal labels. Then find the active or paused tokens, with the labels, whose task the holder has.
@@ -620,7 +620,7 @@ Actor-initiated. A person runs `stateous token reset-counts`, or a program calls
 
 **Steps**
 
-1. The control plane checks the authorizer with the action `reset_counts` and the token's labels.
+1. The control plane checks the authorizer with the action `reset_counts`, the token's labels, and the target with `events` set to the names.
 2. With an idempotency key that the token's ledger already has, answer the token and stop.
 3. Refuse a list that is empty, longer than 64, or has a repeated name. Refuse a name that no event of the workflow or of Stateous has.
 4. Refuse a token that ended.
@@ -735,7 +735,7 @@ Actor-initiated. A person runs `stateous token purge`, or a program calls `Clien
 
 1. Find the token in the call's scope. No such token: answer that nothing was purged, and stop.
 2. Take the lock of the token's family, and read the token. No such token: answer that nothing was purged.
-3. Ask the authorizer, with the action `purge` and the labels that it read.
+3. Ask the authorizer, with the action `purge`, the labels that it read, and the target: the token and its holder.
 4. Refuse a child token: purge its top token.
 5. Find each token below it: the children of each visit of each parallel state, and their children.
 6. Refuse the purge when the token or any token below it is active or paused.

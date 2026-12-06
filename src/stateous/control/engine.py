@@ -165,6 +165,23 @@ class HistoryEntry:
 
 
 @dataclass(frozen=True)
+class TaskInfo:
+    """What an authorizer needs to know of a task: its token (public id), the token's
+    labels, the task's state as a claim names it (`@event:<name>` for a collector
+    task), and the holder of the token's current task."""
+
+    token: str
+    labels: dict[str, str]
+    state: str
+    holder: str | None
+
+
+Check = Callable[[dict[str, str], str, str | None, str | None], None]
+"""An authorizer's check of a token: `check(labels, token, state, holder)` raises
+`Forbidden` to refuse. `state` is None for a purge."""
+
+
+@dataclass(frozen=True)
 class Fired:
     token: Token
     duplicate: bool = False
@@ -516,19 +533,25 @@ class Engine:
         return names
 
     @_retried
-    def purge(self, token: str, *, check: Callable[[dict[str, str]], None] | None = None) -> Purged:
+    def purge(self, token: str, *, check: Check | None = None) -> Purged:
         """Delete a token that ended, and each of its children, for good: their rows
         in every table go in one transaction, and nothing records the purge. A live
         token is refused (`TokenLive`): cancel it first, so that no routine of it
         still runs. A child is refused (`ChildToken`): purge its top token. No such
         token: nothing is deleted, so a purge can be called again. `check(labels)`
-        runs under the family's lock, with the token's labels; it raises to refuse."""
+        runs under the family's lock, with the token's labels, id and holder, and no state;
+        it raises to refuse."""
         with self._transaction() as tx:
             row = tx.token(token)
             if row is None:
                 return Purged(public_id(token), 0)
             if check is not None:
-                check(dict(row.labels))
+                check(
+                    dict(row.labels),
+                    public_id(row.token),
+                    None,
+                    tx.current_holders([row.token]).get(row.token),
+                )
             self._refuse_child(tx, row, "purge")
             family = self._whole_family(tx, row)
             for member in family:
@@ -972,10 +995,23 @@ class Engine:
             return tx.task_keys(tasks)
 
     @_retried
-    def task_labels(self, tasks: Collection[int]) -> dict[int, dict[str, str]]:
-        """The labels of each task's token; a task that is not there is left out."""
+    def task_infos(self, tasks: Collection[int]) -> dict[int, TaskInfo]:
+        """The token, labels, state and holder of each task; a task that is not there is
+        left out."""
         with self._transaction() as tx:
-            return tx.task_labels(tasks)
+            rows = tx.task_rows(tasks)
+            held = tx.current_holders([token.token for _, token in rows])
+            return {
+                task.id: TaskInfo(
+                    token=public_id(token.token),
+                    labels=dict(token.labels),
+                    state=_collector_name(token, task)
+                    if task.kind == "collect"
+                    else _claim_name(token, task.state),
+                    holder=held.get(token.token),
+                )
+                for task, token in rows
+            }
 
     @_retried
     def count_claimed(self, labels: Mapping[str, str]) -> int:
@@ -1509,12 +1545,12 @@ class Engine:
         holder: str,
         labels: Mapping[str, str] | None = None,
         *,
-        check: Callable[[dict[str, str]], None] | None = None,
+        check: Check | None = None,
     ) -> ReleaseAll:
         """Fire `holder_lost` (reason `revoked`) at each active or paused token with a
         task that `holder` has, whose labels include `labels`. The release is
         remembered first, so a later reservation for `holder` on such a token is
-        refused. Each token is fired in its own transaction. `check(labels)` raises
+        refused. Each token is fired in its own transaction. `check(...)` (see `Check`) raises
         `Forbidden` to refuse a token: it is listed in `refused` and left as it is. A
         token whose state takes no `holder_lost` is listed in `skipped`."""
         check_release_holder(holder)
@@ -1539,7 +1575,7 @@ class Engine:
 
     @_retried
     def _release_one(
-        self, token: str, holder: str, check: Callable[[dict[str, str]], None] | None
+        self, token: str, holder: str, check: Check | None
     ) -> Literal["released", "skipped", "refused"] | None:
         """One token of `release_all`, read again under its lock. None: it moved on, or
         `holder` no longer has its task."""
@@ -1551,7 +1587,7 @@ class Engine:
                 return None
             if check is not None:
                 try:
-                    check(dict(row.labels))
+                    check(dict(row.labels), public_id(row.token), row.state, holder)
                 except Forbidden:
                     return "refused"
             if not self._graph(row).candidates(row.state, HOLDER_LOST):

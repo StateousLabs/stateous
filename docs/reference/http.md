@@ -125,7 +125,7 @@ Delete a token that ended, and each of its child tokens, for good: their rows in
 
 Start the count of events again, so `count('x')` in a guard counts only the events `x` accepted after the call. The body is `{"events": ["review_failed", ...]}`: a list of 1 to 64 different names. A name is an event of the token's workflow, or one of Stateous's own events except `started`. The answer is the token.
 
-The header `Idempotency-Key` is optional, and it follows the rules of firing an event. A second call with the same key changes nothing, and answers the token. The route works on an active or a paused token, at once, and on a child token. It moves nothing and changes no timer or task. The history records `counts_reset` with `events`. The authorizer checks `reset_counts` with the token's labels.
+The header `Idempotency-Key` is optional, and it follows the rules of firing an event. A second call with the same key changes nothing, and answers the token. The route works on an active or a paused token, at once, and on a child token. It moves nothing and changes no timer or task. The history records `counts_reset` with `events`. The authorizer checks `reset_counts` with the token's labels and, in the target, the event names.
 
 A body is refused with `invalid_argument` (422), and nothing changes, when its list is empty or over 64 names. A repeated name, an unknown name, or an `events` that is not a list is refused the same way. An ended token is refused with `token_not_active` (409). See [Start a count again](../concepts/guards.md#start-a-count-again).
 

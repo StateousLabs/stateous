@@ -169,7 +169,15 @@ The authorizer is your function. `Action` names what a caller does.
 
 ::: stateous.control.access.Action
 
+::: stateous.control.access.Authorize3
+
+::: stateous.control.access.Authorize4
+
 ::: stateous.control.access.Authorize
+
+A four-parameter authorizer gets a `Target`. See [Tenancy](../concepts/tenancy.md).
+
+::: stateous.Target
 
 `holder_of` names the holder of each task call. It runs just before the call's transaction, so a bad value changes nothing. See [Holders](../concepts/holders.md).
 

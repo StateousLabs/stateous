@@ -236,7 +236,7 @@ def test_the_check_runs_under_the_lock_and_a_refusal_deletes_nothing() -> None:
     engine.cancel("T-1")
     seen: list[dict[str, str]] = []
 
-    def refuse(labels: dict[str, str]) -> None:
+    def refuse(labels: dict[str, str], token: str, state: str | None, holder: str | None) -> None:
         seen.append(labels)
         raise PermissionError("no")
 

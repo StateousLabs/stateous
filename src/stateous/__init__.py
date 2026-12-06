@@ -20,6 +20,7 @@ from stateous.model.events import Occurrence
 from stateous.model.workflow import END, START, Workflow
 
 if TYPE_CHECKING:
+    from stateous.control.access import Target
     from stateous.control.engine import Fired, HistoryEntry, Purged, Token
     from stateous.control.errors import (
         AttemptOver,
@@ -64,6 +65,7 @@ _LAZY: dict[str, str] = {
     "SchemaNotReady": "stateous.control.store.errors",
     "supervise": "stateous.supervisor.run",
     "Holder": "stateous.control.views",
+    "Target": "stateous.control.access",
     "TaskRef": "stateous.control.views",
     "ReleaseAll": "stateous.control.views",
     "LockState": "stateous.control.views",
@@ -148,6 +150,7 @@ __all__ = [
     "SchemaNotReady",
     "ScopeConflict",
     "StateRef",
+    "Target",
     "TaskNotFound",
     "TaskNotHeld",
     "TaskRef",

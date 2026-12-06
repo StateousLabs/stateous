@@ -1109,6 +1109,17 @@ class Transaction:
         )
         return {task: dict(labels) for task, labels in rows}
 
+    def task_rows(self, tasks: Collection[int]) -> list[tuple[tables.Task, tables.Token]]:
+        """Each task in `tasks` with its token; a task that is not there is left out."""
+        if not tasks:
+            return []
+        rows = self._session.execute(
+            select(tables.Task, tables.Token)
+            .join(tables.Token, tables.Token.token == tables.Task.token)
+            .where(tables.Task.id.in_(list(tasks)))
+        )
+        return [(task, token) for task, token in rows]
+
     def set_labels(self, token: str, labels: dict[str, str]) -> None:
         """The rows of a new token's labels."""
         for key, value in labels.items():
