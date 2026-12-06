@@ -229,6 +229,11 @@ def _begin(connection: Connection) -> None:
     connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
+def has_labels(labels: Mapping[str, Any], wanted: Mapping[str, Any]) -> bool:
+    """Whether `labels` has every pair of `wanted`."""
+    return all(labels.get(key) == value for key, value in wanted.items())
+
+
 def utc(moment: datetime) -> datetime:
     """A moment as the database keeps it: UTC, with no zone."""
     if moment.tzinfo is not None:
@@ -1285,6 +1290,53 @@ class Transaction:
             delete(tables.QuietMark)
             .where(tables.QuietMark.holder == holder, tables.QuietMark.token == token)
             .execution_options(synchronize_session=False)
+        )
+
+    # ── released holders ────────────────────────────────────────────────
+
+    def released(self, holder: str, labels: Mapping[str, str]) -> bool:
+        """Whether `holder` was released for labels that `labels` has every pair of."""
+        return any(
+            has_labels(labels, row.labels)
+            for row in self._session.scalars(
+                select(tables.ReleasedHolder).where(tables.ReleasedHolder.holder == holder)
+            )
+        )
+
+    def add_released(self, holder: str, labels: Mapping[str, str]) -> None:
+        """Remember that `holder` was released for `labels`: a row for the same holder
+        and equal labels is replaced."""
+        for row in self._released_rows(holder):
+            if dict(row.labels) == dict(labels):
+                self._session.delete(row)
+        self._session.add(tables.ReleasedHolder(holder=holder, labels=dict(labels), at=self.now))
+        self._session.flush()
+
+    def clear_released(self, holder: str, labels: Mapping[str, str]) -> None:
+        """The holder claims with `labels`: forget each release whose labels are all in them."""
+        for row in self._released_rows(holder):
+            if has_labels(labels, row.labels):
+                self._session.delete(row)
+        self._session.flush()
+
+    def _released_rows(self, holder: str) -> list[tables.ReleasedHolder]:
+        return list(
+            self._session.scalars(
+                select(tables.ReleasedHolder).where(tables.ReleasedHolder.holder == holder)
+            )
+        )
+
+    def release_timer(self, token: str) -> tables.Timer | None:
+        """The token's pending release timer, if it has one."""
+        return self._session.scalar(
+            select(tables.Timer)
+            .where(
+                tables.Timer.token == token,
+                tables.Timer.status == "pending",
+                tables.Timer.kind == "release",
+            )
+            .order_by(tables.Timer.id.desc())
+            .limit(1)
         )
 
     def holder_tasks(

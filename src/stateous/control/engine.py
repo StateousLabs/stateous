@@ -41,10 +41,13 @@ from stateous.control.errors import (
     AttemptOver,
     ChildToken,
     EventNotAllowed,
+    Forbidden,
     InvalidArgument,
     InvalidContext,
     InvalidPayload,
     InvalidTokenId,
+    NoHolder,
+    NoHolderLost,
     TaskNotFound,
     TaskNotHeld,
     TokenLive,
@@ -55,6 +58,7 @@ from stateous.control.graph import (
     END,
     ERROR,
     HOLDER_BACK,
+    HOLDER_LOST,
     HOLDER_QUIET,
     JOINED,
     OWN_EVENTS,
@@ -67,7 +71,8 @@ from stateous.control.graph import (
 )
 from stateous.control.scope import public_id
 from stateous.control.store import Store, Transaction, tables
-from stateous.control.views import TaskRef
+from stateous.control.store.store import has_labels
+from stateous.control.views import ReleaseAll, TaskRef
 from stateous.model.durations import duration_problem, parse_duration
 from stateous.model.guards import GuardInput, evaluate
 from stateous.model.wire import EventRecord, Outcome, Schedule, TaskGrant
@@ -765,6 +770,7 @@ class Engine:
         if request is not None:
             _check_request(request)
         with self._transaction() as tx:
+            tx.clear_released(claimer, wanted)  # it claims again: the release is over
             grant = self._claim(tx, supervisor, claimer, states, request, wanted)
             tx.touch_contact(claimer)  # a claim that got nothing is contact too
             return grant
@@ -1242,6 +1248,16 @@ class Engine:
                     self._fire_own(tx, row, timer.event, dict(timer.payload or {}))
                     fired += 1
                     continue
+                if timer.kind == "release":
+                    payload = dict(timer.payload or {})
+                    payload["holder"] = tx.current_holders([row.token]).get(
+                        row.token, payload.get("holder")
+                    )
+                    timer.status = "fired"
+                    tx.append(row.token, "timer_fired", event=timer.event)
+                    self._fire_own(tx, row, HOLDER_LOST, payload)
+                    fired += 1
+                    continue
                 timer.status = "fired"
                 tx.append(row.token, "timer_fired", event=timer.event)
                 refusal = self._route(tx, row, timer.event, timer.payload, key=None)
@@ -1252,6 +1268,117 @@ class Engine:
                         tx.append(row.token, "event_rejected", event=timer.event, reason=refusal)
                 fired += 1
         return fired
+
+    # ── release ─────────────────────────────────────────────────────────
+
+    @_retried
+    def release_holder(self, token: str, at: datetime | None = None) -> Token:
+        """Fire `holder_lost` (reason `released`) at the token now; with `at`, set a
+        timer that fires it then, tied to the current visit, and replace an earlier one.
+        Refused: `TokenNotActive`, `NoHolder` (no task with a holder), `NoHolderLost`
+        (the state takes no `holder_lost`)."""
+        due = None if at is None else _release_due(at)
+        with self._transaction() as tx:
+            row = self._existing(tx, token)
+            holder = self._releasable(tx, row)
+            if due is None:
+                self._fire_own(tx, row, HOLDER_LOST, {"holder": holder, "reason": "released"})
+            else:
+                pending = tx.release_timer(row.token)
+                if pending is not None:
+                    pending.status = "cancelled"
+                payload = {"holder": holder, "reason": "released"}
+                tx.add_timer(
+                    row.token, row.state, row.visit, HOLDER_LOST, payload, due, kind="release"
+                )
+                tx.append(row.token, "release_set", holder=holder, at=_iso(due))
+            return _shown(tx, row)
+
+    @_retried
+    def cancel_release(self, token: str) -> Token:
+        """Remove the token's pending release. With none pending: nothing changes and
+        nothing is recorded. The refusals are those of `release_holder`."""
+        with self._transaction() as tx:
+            row = self._existing(tx, token)
+            holder = self._releasable(tx, row)
+            pending = tx.release_timer(row.token)
+            if pending is not None:
+                pending.status = "cancelled"
+                tx.append(row.token, "release_cancelled", holder=holder)
+            return _shown(tx, row)
+
+    def _releasable(self, tx: Transaction, row: tables.Token) -> str:
+        """The holder of the token's task, when it can be released; else the refusal."""
+        if row.status != "active":
+            raise TokenNotActive(
+                f"token {public_id(row.token)!r} is {row.status}; "
+                "only an active token can be released"
+            )
+        holder = tx.current_holders([row.token]).get(row.token)
+        if holder is None:
+            raise NoHolder(f"token {public_id(row.token)!r} has no task with a holder")
+        if not self._graph(row).candidates(row.state, HOLDER_LOST):
+            raise NoHolderLost(
+                f"state {row.state!r} of token {public_id(row.token)!r} has no "
+                "transition on 'holder_lost'"
+            )
+        return holder
+
+    def release_all(
+        self,
+        holder: str,
+        labels: Mapping[str, str] | None = None,
+        *,
+        check: Callable[[dict[str, str]], None] | None = None,
+    ) -> ReleaseAll:
+        """Fire `holder_lost` (reason `revoked`) at each active or paused token with a
+        task that `holder` has, whose labels include `labels`. The release is
+        remembered first, so a later reservation for `holder` on such a token is
+        refused. Each token is fired in its own transaction. `check(labels)` raises
+        `Forbidden` to refuse a token: it is listed in `refused` and left as it is. A
+        token whose state takes no `holder_lost` is listed in `skipped`."""
+        if not 1 <= len(holder) <= SUPERVISOR_LENGTH:
+            raise InvalidArgument(f"a holder is 1 to {SUPERVISOR_LENGTH} characters")
+        wanted = check_labels(labels)
+        with self._transaction() as tx:
+            tx.add_released(holder, wanted)
+            tasks = tx.holder_tasks(holder)
+            seen = tx.task_labels([task.id for task in tasks])
+            keys = dict.fromkeys(
+                task.token for task in tasks if has_labels(seen.get(task.id, {}), wanted)
+            )
+        result = ReleaseAll()
+        for key in keys:
+            outcome = self._release_one(key, holder, check)
+            if outcome == "released":
+                result.released.append(public_id(key))
+            elif outcome == "skipped":
+                result.skipped.append(public_id(key))
+            elif outcome == "refused":
+                result.refused.append(public_id(key))
+        return result
+
+    @_retried
+    def _release_one(
+        self, token: str, holder: str, check: Callable[[dict[str, str]], None] | None
+    ) -> Literal["released", "skipped", "refused"] | None:
+        """One token of `release_all`, read again under its lock. None: it moved on, or
+        `holder` no longer has its task."""
+        with self._transaction() as tx:
+            row = tx.token(token)
+            if row is None or row.status not in ("active", "paused"):
+                return None
+            if not self._held_by(tx, row, holder):
+                return None
+            if check is not None:
+                try:
+                    check(dict(row.labels))
+                except Forbidden:
+                    return "refused"
+            if not self._graph(row).candidates(row.state, HOLDER_LOST):
+                return "skipped"
+            self._fire_own(tx, row, HOLDER_LOST, {"holder": holder, "reason": "revoked"})
+            return "released"
 
     # ── presence ────────────────────────────────────────────────────────
 
@@ -1513,6 +1640,8 @@ class Engine:
                 tx.ready(_claim_name(row, state), row.labels, token=row.token)
             else:
                 self._reserve(tx, row, task, holder, check_released=True)
+                if (row.status, row.state, row.visit) != ("active", state, visit):
+                    return  # the holder was released: `holder_lost` moved the token on
         if spec.timeout is not None:
             self._set_timer(tx, row, TIMEOUT, None, parse_duration(spec.timeout), kind="timeout")
         inputs = {key: row.context[key] for key in spec.inputs if key in row.context}
@@ -1535,7 +1664,14 @@ class Engine:
         check_released: bool = False,
     ) -> None:
         """Reserve the queued `task` for `holder`: only its claim can take it. With
-        `check_released`, a holder that was released is refused (not yet used)."""
+        `check_released`, a holder that was released for this token's labels gets no
+        reservation: the task is cancelled at once, never left open to others, and
+        `holder_lost` goes to the token (held, at a paused token)."""
+        if check_released and tx.released(holder, row.labels):
+            task.status, task.lease_until = "cancelled", None
+            tx.append(row.token, "task_cancelled", task=task.id)
+            self._fire_own(tx, row, HOLDER_LOST, {"holder": holder, "reason": "revoked"})
+            return
         task.status, task.reserved_for = "reserved", holder
         tx.ready(_claim_name(row, task.state), row.labels, token=row.token, reserved_for=holder)
 
@@ -1837,6 +1973,13 @@ def _check_supervisor(supervisor: str) -> None:
 def _check_request(request: str) -> None:
     if not re.fullmatch(REQUEST_PATTERN, request):
         raise InvalidArgument("a claim's request id is 1 to 64 letters, digits, '.', '_' or '-'")
+
+
+def _release_due(at: datetime) -> datetime:
+    """The time of a release as the database keeps it (UTC, no zone). `at` needs a zone."""
+    if at.tzinfo is None:
+        raise InvalidArgument("the release time needs a time zone, for example 2026-12-07T09:00Z")
+    return at.astimezone(UTC).replace(tzinfo=None)
 
 
 def _iso(moment: datetime) -> str:

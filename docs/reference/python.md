@@ -103,6 +103,10 @@ A program outside uses `Client` to start, fire, read and steer tokens. Each meth
 
 ::: stateous.TaskRef
 
+`ControlPlane.release_holder`, `cancel_release` and `release_all` release a holder from its tasks. `release_all` answers a `ReleaseAll`. See [Release a holder](../concepts/holders.md#release-a-holder).
+
+::: stateous.ReleaseAll
+
 A notice tells your handler of a change. See [Notices](../concepts/notices.md).
 
 ::: stateous.Notice
@@ -136,6 +140,10 @@ Each error of a control plane has `code`, the stable code of its refusal. The HT
 ::: stateous.AttemptOver
 
 ::: stateous.ChildToken
+
+::: stateous.NoHolder
+
+::: stateous.NoHolderLost
 
 ::: stateous.GraphConflict
 

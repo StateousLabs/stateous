@@ -15,6 +15,7 @@ of the control plane: it speaks only HTTP."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -323,6 +324,59 @@ class Client:
             Refused: The caller may not read (403).
         """
         return self._object("GET", f"/holders/{_segment(holder)}")
+
+    def release_holder(self, token: str, at: datetime | str | None = None) -> dict[str, Any]:
+        """Fire `holder_lost` at a token: its holder is released from the task. With
+        `at`, a timer fires it then, and a second call replaces the timer.
+
+        Args:
+            token: The token's id.
+            at: When to release: a time with a zone (a `datetime`, or ISO 8601 text such
+                as `2026-12-07T09:00:00Z`). None: now.
+
+        Returns:
+            The token.
+
+        Raises:
+            Refused: The token is not active (409, `token_not_active`), has no task
+                with a holder (409, `no_holder`), or its state has no transition on
+                `holder_lost` (409, `no_holder_lost`). Or `at` has no zone or is not a
+                time (422, `invalid_argument`).
+        """
+        stamp = at.isoformat() if isinstance(at, datetime) else at
+        return self._object("POST", f"/tokens/{_segment(token)}/release", {"at": stamp})
+
+    def cancel_release(self, token: str) -> dict[str, Any]:
+        """Remove a token's pending release. With none pending, nothing changes.
+
+        Args:
+            token: The token's id.
+
+        Returns:
+            The token.
+
+        Raises:
+            Refused: The same refusals as `release_holder`.
+        """
+        return self._object("DELETE", f"/tokens/{_segment(token)}/release")
+
+    def release_all(self, holder: str, labels: Mapping[str, str] | None = None) -> dict[str, Any]:
+        """Release a holder from every token that it holds a task of: `holder_lost`
+        with `reason: "revoked"` goes to each. Until the holder claims again, it gets
+        no new reservation on a token with these labels.
+
+        Args:
+            holder: The holder's id.
+            labels: Only tokens with each of these labels. None: all of the caller's
+                scope.
+
+        Returns:
+            `{"released": [...], "skipped": [...], "refused": [...]}`, token ids.
+                `skipped`: the state has no transition on `holder_lost`. `refused`:
+                the authorizer refused the release.
+        """
+        body: dict[str, Any] = {} if labels is None else {"labels": dict(labels)}
+        return self._object("POST", f"/holders/{_segment(holder)}/release-all", body)
 
     def workflow(self) -> dict[str, Any]:
         """Read the graph file that the control plane serves.

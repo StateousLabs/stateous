@@ -114,6 +114,43 @@ A transition on `holder_quiet` or `holder_back` moves the token. So a self-loop 
 
 A scope limits who may read the holder, and which tasks are listed. The authorizer checks `read` with the scope's labels. An unknown holder has no contact, is not quiet and has no tasks. HTTP: `GET /holders/{id}`. Python client: `Client.holder`.
 
+### Release a holder
+
+Sometimes a holder must lose its work: a person leaves a team, or a laptop is gone. A release fires `holder_lost` at the token. The state then decides what happens, with a transition.
+
+**One token.** `plane.release_holder(token, at=None)` fires `holder_lost` now, with `{"holder": ..., "reason": "released"}`.
+
+- With `at`, a time with a zone, it sets a timer that fires at that time. The timer is durable and tied to the current visit. If the token leaves the visit, the timer is dropped.
+- A second call replaces the timer. A time in the past fires at the next tick.
+- `plane.cancel_release(token)` removes a pending release. With none pending, it changes nothing, records nothing, and returns the token.
+- Both calls refuse in this order:
+    - a token that is not active (`token_not_active`);
+    - a token with no task that has a holder (`no_holder`);
+    - a state with no transition on `holder_lost` (`no_holder_lost`).
+- The history shows `release_set` with `holder` and `at`, and `release_cancelled` with `holder`.
+
+**All of a holder's tokens.** `plane.release_all(holder, labels=None)` fires `holder_lost` with `reason: "revoked"` at each active or paused token whose task has that holder. That is a task that is claimed, waiting or reserved. It returns a frozen `ReleaseAll`:
+
+| Field | Meaning |
+|---|---|
+| `released` | The tokens that `holder_lost` was fired at. At a paused token the event is held, and it applies on resume. |
+| `skipped` | The tokens whose state has no transition on `holder_lost`. They are not changed. |
+| `refused` | The tokens that the authorizer refused `release`. They are not changed. |
+
+The authorizer is asked once for each token. Each token is released in its own transaction, so the call is not atomic across tokens.
+
+When `holder_lost` moves a token, the task is cancelled. The holder's next heartbeat lists it in `lost`.
+
+**A released holder is remembered.** `release_all(holder, labels=L)` also records the holder and `L`. The record ends at the holder's next claim whose labels include every pair of `L`. While it stands, a reservation for that holder on a token with those labels is not made:
+
+- This applies when a token enters a `same_holder_of` state.
+- The task is cancelled at once. It is never left open to other holders.
+- `holder_lost` goes to the token in the same transaction, with `reason: "revoked"`. At a paused token it is held.
+- A reservation for any other holder is not affected.
+- A silent holder keeps its reservation under `on_silence="wait"`, even after a release.
+
+Over HTTP these are `POST /tokens/{id}/release`, `DELETE /tokens/{id}/release` and `POST /holders/{id}/release-all`. The Python client has `release_holder`, `cancel_release` and `release_all`.
+
 ### Tasks-only routes
 
 `create_app(plane, routes="tasks")` serves only the routes of a supervisor: claim, heartbeat, report, note, memory and health. Every other route answers 404 `not_found`. Use it for the port that supervisors reach.
@@ -143,6 +180,8 @@ assert plane.get("T-1").holder == "user-u42"
 - A reserved task is never granted to another holder.
 - Under `on_silence="wait"`, silence adds no failure.
 - A holder is told `holder_quiet` once for each token in each absence, and `holder_back` only after it.
+- A release never fails a token: `holder_lost` is taken, held or recorded as `event_dropped`.
+- A released holder gets no reservation on a token with the labels of its release, until it claims there again.
 - Not guaranteed: that two holders are different people. Your `holder_of` decides that.
 
 ## See also

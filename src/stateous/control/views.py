@@ -55,3 +55,19 @@ class Holder:
             "quiet": self.quiet,
             "tasks": [task.to_json() for task in self.tasks],
         }
+
+
+@dataclass(frozen=True)
+class ReleaseAll:
+    """What `release_all` did, as token ids."""
+
+    released: list[str] = field(default_factory=list[str])
+    """Tokens that `holder_lost` was fired at (held, at a paused token)."""
+    skipped: list[str] = field(default_factory=list[str])
+    """Tokens whose current state has no transition on `holder_lost`: left as they are."""
+    refused: list[str] = field(default_factory=list[str])
+    """Tokens that the authorizer refused `release`: left as they are."""
+
+    def to_json(self) -> dict[str, Any]:
+        """The result as the HTTP API sends it."""
+        return {"released": self.released, "skipped": self.skipped, "refused": self.refused}

@@ -264,6 +264,10 @@ def _what(kind: str, data: dict[str, Any]) -> str:
                 f"the task went silent: kept for {get('holder')} "
                 f"(attempt {get('attempt')} ended, not failed)"
             )
+        case "release_set":
+            return f"release of {get('holder')} set for {_local(get('at'), '%Y-%m-%d %H:%M:%S')}"
+        case "release_cancelled":
+            return f"release of {get('holder')} cancelled"
         case "task_waiting":
             return f"task {get('task')} waits: the work goes on outside"
         case "event_accepted":

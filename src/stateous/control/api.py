@@ -39,6 +39,8 @@ from stateous.control.errors import (
     InvalidContext,
     InvalidPayload,
     InvalidTokenId,
+    NoHolder,
+    NoHolderLost,
     TaskNotFound,
     TaskNotHeld,
     TokenLive,
@@ -46,7 +48,7 @@ from stateous.control.errors import (
     TokenNotFound,
 )
 from stateous.control.plane import ControlPlane
-from stateous.control.views import Holder
+from stateous.control.views import Holder, ReleaseAll
 from stateous.control.waiting import WaitingClaims
 from stateous.model.wire import Outcome, TaskGrant, WireError
 
@@ -131,6 +133,14 @@ class Served(Protocol):
     def cancel(self, token: str) -> Token: ...
 
     def purge(self, token: str) -> Purged: ...
+
+    def release_holder(self, token: str, at: datetime | None = None) -> Token: ...
+
+    def cancel_release(self, token: str) -> Token: ...
+
+    def release_all(
+        self, holder: str, *, labels: Mapping[str, str] | None = None
+    ) -> ReleaseAll: ...
 
     def claim(
         self,
@@ -252,6 +262,25 @@ def create_app(
         purged = await run_in_threadpool(lambda: on(request).purge(token))
         return JSONResponse({"token": purged.token, "purged": purged.purged})
 
+    async def release(request: Request) -> Response:
+        token: str = request.path_params["token"]
+        body = await body_of(request)
+        at = _release_time(body.get("at"))
+        released = await run_in_threadpool(lambda: on(request).release_holder(token, at))
+        return JSONResponse(token_json(released))
+
+    async def cancel_release(request: Request) -> Response:
+        token: str = request.path_params["token"]
+        kept = await run_in_threadpool(lambda: on(request).cancel_release(token))
+        return JSONResponse(token_json(kept))
+
+    async def release_all(request: Request) -> Response:
+        name: str = request.path_params["holder"]
+        body = await body_of(request)
+        labels = check_labels(body.get("labels"))
+        result = await run_in_threadpool(lambda: on(request).release_all(name, labels=labels))
+        return JSONResponse(result.to_json())
+
     async def holder_view(request: Request) -> Response:
         name: str = request.path_params["holder"]
         view = await run_in_threadpool(lambda: on(request).holder(name))
@@ -345,6 +374,9 @@ def create_app(
         Route("/tokens/{token}/resume", steer("resume"), methods=["POST"]),
         Route("/tokens/{token}/cancel", steer("cancel"), methods=["POST"]),
         Route("/tokens/{token}/purge", purge, methods=["POST"]),
+        Route("/tokens/{token}/release", release, methods=["POST"]),
+        Route("/tokens/{token}/release", cancel_release, methods=["DELETE"]),
+        Route("/holders/{holder:path}/release-all", release_all, methods=["POST"]),
         Route("/holders/{holder:path}", holder_view, methods=["GET"]),
         Route("/workflow", workflow, methods=["GET"]),
         *task_routes,
@@ -493,6 +525,23 @@ async def body_of(request: Request) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise Problem(422, "the body must be a JSON object", "invalid_body")
     return cast("dict[str, Any]", body)
+
+
+def _release_time(value: object) -> datetime | None:
+    """The `at` of a release: None, or an ISO 8601 time with a zone."""
+    if value is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        moment = None
+    if moment is None or moment.tzinfo is None:
+        raise Problem(
+            422,
+            "'at' is a time with a zone, such as 2026-12-07T09:00:00Z, or null",
+            "invalid_argument",
+        )
+    return moment
 
 
 def read_json(raw: bytes) -> Any:
@@ -677,6 +726,8 @@ _HANDLERS: dict[Any, Handler] = {
     InvalidTokenId: _answer(422),
     EventNotAllowed: _answer(409),
     TokenNotActive: _answer(409),
+    NoHolder: _answer(409),
+    NoHolderLost: _answer(409),
     TokenLive: _answer(409),
     ChildToken: _answer(409),
     TaskNotFound: _answer(404),

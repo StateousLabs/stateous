@@ -58,7 +58,7 @@ from stateous.control.scope import (
     scope_digest,
 )
 from stateous.control.store import Store
-from stateous.control.views import Holder
+from stateous.control.views import Holder, ReleaseAll
 from stateous.model.durations import duration_problem, parse_duration
 from stateous.model.graph_file import load_graph
 from stateous.model.wire import Outcome, TaskGrant
@@ -376,6 +376,52 @@ class ControlPlane:
         if self._authorize is None:
             return self._engine.purge(found)
         return self._engine.purge(found, check=lambda labels: self._allow(caller, "purge", labels))
+
+    def release_holder(
+        self,
+        token: str,
+        at: datetime | None = None,
+        caller: object = None,
+        *,
+        scope: Scope = None,
+    ) -> Token:
+        """Fire `holder_lost` at the token now, with `reason: "released"`. With `at` (a
+        time with a zone): set a timer that fires it then; a second call replaces the
+        timer. Refused: `TokenNotActive`, `NoHolder`, `NoHolderLost`. The authorizer
+        checks `release` with the token's labels."""
+        found = self._key(token, scope, caller)
+        self._allow_token(caller, "release", found)
+        return self._engine.release_holder(found, at)
+
+    def cancel_release(self, token: str, caller: object = None, *, scope: Scope = None) -> Token:
+        """Remove the token's pending release. With none pending: a no-op that returns
+        the token. The refusals and the authorizer check are those of `release_holder`."""
+        found = self._key(token, scope, caller)
+        self._allow_token(caller, "release", found)
+        return self._engine.cancel_release(found)
+
+    def release_all(
+        self,
+        holder: str,
+        caller: object = None,
+        labels: Mapping[str, str] | None = None,
+        *,
+        scope: Scope = None,
+    ) -> ReleaseAll:
+        """Fire `holder_lost` with `reason: "revoked"` at each active or paused token
+        in the call's scope, with each of `labels`, whose task `holder` has. Remember the
+        release: until the holder claims again in that scope, a reservation for it on
+        such a token is refused. The authorizer checks `release` once for each token;
+        a refused token is listed in `refused` and left as it is."""
+        wanted = self._with_scope(labels, self._scope(scope, caller))
+        if wanted is None:  # the labels name another scope: no token can match
+            return ReleaseAll()
+
+        def allow(token_labels: dict[str, str]) -> None:
+            self._allow(caller, "release", token_labels)
+
+        check = None if self._authorize is None else allow
+        return self._engine.release_all(holder, wanted, check=check)
 
     # ── supervisors ─────────────────────────────────────────────────────
 
@@ -844,6 +890,15 @@ class AsCaller:
 
     def purge(self, token: str) -> Purged:
         return self.plane.purge(token, caller=self.caller)
+
+    def release_holder(self, token: str, at: datetime | None = None) -> Token:
+        return self.plane.release_holder(token, at, caller=self.caller)
+
+    def cancel_release(self, token: str) -> Token:
+        return self.plane.cancel_release(token, caller=self.caller)
+
+    def release_all(self, holder: str, labels: Mapping[str, str] | None = None) -> ReleaseAll:
+        return self.plane.release_all(holder, labels=labels, caller=self.caller)
 
     def holder_for(self, supervisor: str) -> str:
         return self.plane.holder_for(supervisor, caller=self.caller)

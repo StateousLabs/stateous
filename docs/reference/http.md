@@ -121,6 +121,18 @@ Delete a token that ended, and each of its child tokens, for good: their rows in
 
 `purged` is how many tokens were deleted: the token and its children. It is `0` when there is no such token, for example after an earlier purge, so a purge is safe to send again. An active or a paused token refuses it with `token_live` (409): cancel it first. A child token refuses it with `child_token` (409): purge its top token. See [Purge](../concepts/pause-resume-cancel.md#purge).
 
+### `POST /tokens/{id}/release`
+
+Release the holder of the token's task: fire `holder_lost` with `reason: "released"`. The body is `{"at": time|null}`. With no `at`, or `null`, it fires now. With `at`, a timer fires it then; a second call replaces the timer. The answer is the token.
+
+`at` is ISO 8601 with a zone, such as `2026-12-07T09:00:00Z`. A time with no zone, or one that is not a time, is refused with `invalid_argument` (422), and nothing changes. A time in the past fires at the next tick.
+
+The route refuses in three cases, all 409. A token that is not active gets `token_not_active`. A token with no task that has a holder gets `no_holder`. A state with no transition on `holder_lost` gets `no_holder_lost`. The authorizer checks `release` with the token's labels.
+
+### `DELETE /tokens/{id}/release`
+
+Remove the token's pending release. The answer is the token. With none pending it changes nothing and records nothing. It has the same refusals as the `POST`.
+
 ## The workflow
 
 ### `GET /workflow`
@@ -259,6 +271,22 @@ The answer:
 
 An unknown holder answers `last_contact` `null`, `quiet` `false` and no tasks. The authorizer checks `read`; a refusal is `forbidden` (403). The route is not in `routes="tasks"`.
 
+### `POST /holders/{id}/release-all`
+
+Release a holder from each active or paused token whose task it has: fire `holder_lost` with `reason: "revoked"`. The body is `{"labels": {...}}`; `labels` is optional and limits the tokens. The holder id is 1 to 256 characters, else `invalid_argument` (422). The answer:
+
+```json
+{"released": ["TICKET-1"], "skipped": ["TICKET-2"], "refused": []}
+```
+
+| Field | Meaning |
+|---|---|
+| `released` | Token ids that `holder_lost` was fired at. At a paused token, it is held until resume. |
+| `skipped` | Token ids whose state has no transition on `holder_lost`. |
+| `refused` | Token ids that the authorizer refused `release`. |
+
+The call also records that the holder was released for those labels. See [Release a holder](../concepts/holders.md#release-a-holder). The route is not in `routes="tasks"`.
+
 ## Refusals
 
 A refusal has a sentence and a code:
@@ -283,6 +311,8 @@ The sentence is for people, and it can change. The code does not change: a progr
 | `invalid_body` | 422 | The body does not have the shape of the request. |
 | `event_not_allowed` | 409 | The event cannot move the token in its state. |
 | `token_not_active` | 409 | The token's status does not allow the request. |
+| `no_holder` | 409 | The token is active but has no task with a holder, so there is no one to release. |
+| `no_holder_lost` | 409 | The token's state has no transition on `holder_lost`, so a release would not move it. |
 | `token_live` | 409 | The token, or a child of it, is active or paused, so it cannot be purged. Cancel it first. |
 | `forbidden` | 403 | The control plane's authorizer refused the caller this action. |
 | `child_token` | 409 | The token is a child of a parallel state; steer or purge its top token. |

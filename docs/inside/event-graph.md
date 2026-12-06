@@ -21,6 +21,7 @@ flowchart TD
     timer["Timer fires"]
     quiet["Holder goes quiet"]
     back["Holder comes back"]
+    release["Release a holder"]
     pause["Pause and resume"]
     cancel["Cancel"]
     purge["Purge"]
@@ -57,6 +58,12 @@ flowchart TD
     quiet -->|"event_accepted: the move, task_queued"| claim
     back -->|"event_accepted: the move, task_queued"| claim
 
+    serve -->|"clock tick, each second"| release
+    release -->|"event_accepted holder_lost: the move, task_queued"| claim
+    release -->|"task_cancelled"| beat
+    report -->|"entered a same_holder_of state: a released holder"| release
+    claim -->|"released_holders: the row is deleted"| release
+
     beat -.->|"no heartbeat for 2 minutes"| lease
     lease -->|"task_retrying"| claim
 
@@ -80,6 +87,7 @@ flowchart TD
 - **The main loop.** A token enters a state, and `task_queued` lets a supervisor claim the task. The routine returns, and its report moves the token to the next state. This queues the next task.
 - **Failures.** A failed report or an ended lease records `task_retrying`, and the task is queued again. With no retries left, the token gets `error`, or it fails.
 - **Presence.** Each claim, heartbeat, report, note and memory write is contact. After a quiet time, the clock fires `holder_quiet` on the token. After the holder's next contact, the clock fires `holder_back`.
+- **Release.** A person or a program fires `holder_lost` at a token now, or at a set time, or at every token of a holder. The task is cancelled, and the next heartbeat lists it as lost. A holder that was released gets no reservation until it claims again.
 - **Lost work.** When a token leaves a state, or is cancelled, `task_cancelled` makes the next heartbeat answer the task as lost. The supervisor then cancels its routine.
 - **Parallel states.** Entering a parallel state records `branch_started`, and starts each child token. A child that completes or fails starts the join of its parent.
 - **The end of the data.** A token that ended can be purged when a person or a program asks. The purge emits no ledger entry, because it deletes the ledger of the token. A late report of a purged task gets `task_not_found`.

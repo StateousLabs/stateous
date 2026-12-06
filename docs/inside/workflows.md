@@ -189,7 +189,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 3. Whatever the claim gets, even no task, it makes now the holder's last contact.
 4. If the id repeats the supervisor's last claim, and its holder still holds that attempt, the control plane gives the same task again. It renews the lease.
 5. Else it looks at 20 tasks of these states whose tokens are active. It takes those reserved for the claim's holder first, then the queued ones. Each group is oldest first. A task reserved for another holder is never a candidate. On Postgres, it skips a task whose token is locked by a different request.
-6. It marks the task `claimed`, and records its holder and the time. A reserved task loses its reservation. It adds 1 to its attempt, and sets a lease of 2 minutes. If the state has a `run_limit`, it sets a timer of kind `run_limit` for this attempt, with `holder` and `attempt`.
+6. It deletes each row of `released_holders` for the holder whose labels are all in the claim's labels. It marks the task `claimed`, and records its holder and the time. A reserved task loses its reservation. It adds 1 to its attempt, and sets a lease of 2 minutes. If the state has a `run_limit`, it sets a timer of kind `run_limit` for this attempt, with `holder` and `attempt`.
 7. It keeps the request id and the task in the table `claims`.
 8. It answers the grant: the task, with the token's context, the routine's memory and `reserved`.
 9. The supervisor runs the routine of the state. After a lost answer, it sends the claim again with the same id.
@@ -447,6 +447,49 @@ Event-initiated: a holder made contact after a quiet mark was set. It runs at th
 |---|---|
 | In | `quiet_marks`: `holder`, `token`, `since`. `holders.last_contact`. |
 | Out | `quiet_marks` (the row is deleted). The payload `holder`, `quiet_since`. |
+
+## Release a holder
+
+**Trigger**
+
+Actor-initiated. A person or a program calls `release_holder`, `cancel_release` or `release_all`, or `POST` and `DELETE /tokens/{id}/release` or `POST /holders/{id}/release-all`. Scheduled: the timer of `release_holder(at=...)` falls due, at a tick of the clock of [Serve](#serve). Event-initiated: a token enters a `same_holder_of` state for a holder that `release_all` released.
+
+**Steps**
+
+1. `release_holder` and `cancel_release`: the authorizer checks `release` first, with the token's labels. Then refuse a token that is not active. Then refuse a token with no task that has a holder. Then refuse a state with no transition on `holder_lost`.
+2. `release_holder` with no time: fire `holder_lost` with `reason: "released"` at once. With a time that has a zone: cancel the token's pending release timer, add one tied to the current visit, and record `release_set`.
+3. `cancel_release`: cancel the pending release timer and record `release_cancelled`. With none pending, change nothing.
+4. `release_all`: refuse a holder that is not 1 to 256 characters. Replace the row in `released_holders` for the holder and equal labels. Then find the active or paused tokens, with the labels, whose task the holder has.
+5. For each of those tokens, in its own transaction: read it under its lock, and skip it if it moved on. List it in `refused` if the authorizer refuses `release`, and in `skipped` if its state has no transition on `holder_lost`. Else fire `holder_lost` with `reason: "revoked"`, and list it in `released`.
+6. A due release timer fires `holder_lost` with `reason: "released"`, for the holder of the token's task at that time.
+7. A token enters a `same_holder_of` state, and its holder has a row in `released_holders` with the token's labels. Then cancel the new task at once. Then fire `holder_lost` with `reason: "revoked"`. The silence path never does this.
+8. `holder_lost` is an own event of Stateous, as in [Holder goes quiet](#holder-goes-quiet). A paused token holds it until resume.
+
+**Actors**
+
+- Human: the operator.
+- AI: none.
+- System: the client or the command, the control plane, the clock, the database.
+
+**Events**
+
+| On | Emitted |
+|---|---|
+| `release_holder` now, a transition takes it | Ledger: `event_accepted` for `holder_lost`, with `{"holder", "reason"}`, and the move. The task is cancelled, so the next heartbeat lists it in `lost`. HTTP 200 with the token. |
+| `release_holder` with a time | Ledger: `release_set` (`holder`, `at`). Then `timer_fired` and `event_accepted` when it falls due. |
+| `cancel_release` with a release pending | Ledger: `release_cancelled` (`holder`). HTTP 200 with the token. |
+| `cancel_release` with none pending | HTTP 200 with the token. No ledger entry. |
+| no transition, or no guard matches | Ledger: `event_dropped`. The token stays. |
+| a refusal | HTTP 409 with `token_not_active`, `no_holder` or `no_holder_lost`; 422 with `invalid_argument`; 403 with `forbidden`. Nothing changes. |
+| `release_all` | HTTP 200 with `released`, `skipped` and `refused`. |
+| a reservation for a released holder | Ledger: `task_cancelled`, then `event_accepted` for `holder_lost` with `reason: "revoked"`. |
+
+**Data**
+
+| | Fields |
+|---|---|
+| In | `holder`, `labels`, `at`. `tasks`: `token`, `status`, `holder`, `reserved_for`. `timers`: a row of kind `release`. |
+| Out | `released_holders`: `holder`, `labels`, `at`. `timers`: a row of kind `release`, with the payload `holder` and `reason`. The payload `holder`, `reason`. `ReleaseAll`: `released`, `skipped`, `refused`. |
 
 ## Pause and resume
 
