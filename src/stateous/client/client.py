@@ -306,6 +306,24 @@ class Client:
             body["attempt"] = attempt
         return self._object("POST", f"/tasks/{task}/report", body)
 
+    def holder(self, holder: str) -> dict[str, Any]:
+        """Read what the control plane knows of a holder of tasks.
+
+        Args:
+            holder: The holder's id: the name of its supervisor, or what the
+                control plane's `holder_of` gives.
+
+        Returns:
+            `{"holder": id, "last_contact": time or None, "quiet": bool, "tasks": [...]}`.
+                `last_contact` is ISO 8601 with `Z`, and None for a holder that never
+                made contact. Each task is `{"task", "token", "state", "status",
+                "attempt"}`, with `status` claimed, waiting or reserved.
+
+        Raises:
+            Refused: The caller may not read (403).
+        """
+        return self._object("GET", f"/holders/{_segment(holder)}")
+
     def workflow(self) -> dict[str, Any]:
         """Read the graph file that the control plane serves.
 

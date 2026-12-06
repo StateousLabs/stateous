@@ -30,6 +30,7 @@ WORDS = [
     "payload",
     "task",
     "holder",
+    "presence",
     "routine",
     "supervisor",
     "control plane",
@@ -138,6 +139,9 @@ FACTS: dict[str, list[str]] = {
         "[A-Za-z0-9._:-]",
         'routes="tasks"',
         "`task_claimed`",
+        "`holder_quiet`",
+        "`holder_back`",
+        "quiet_after",
     ],
     "concepts/guards.md": [
         "when=",

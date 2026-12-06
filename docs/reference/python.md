@@ -97,6 +97,12 @@ A program outside uses `Client` to start, fire, read and steer tokens. Each meth
 
 ::: stateous.Purged
 
+`ControlPlane.holder` answers a `Holder`: the last contact of a holder, whether it is quiet, and its tasks. See [Holders](../concepts/holders.md#presence-is-the-holder-still-there).
+
+::: stateous.Holder
+
+::: stateous.TaskRef
+
 A notice tells your handler of a change. See [Notices](../concepts/notices.md).
 
 ::: stateous.Notice

@@ -82,6 +82,8 @@ PHD needs a stack and credentials for each run. `phd.Stack.load("stacks/dev")` l
 
 An agent routine runs in a supervisor, so its task is held by that supervisor's name. To hold it under another name, for example one for each user, give the control plane a `holder_of`. See [Holders](holders.md).
 
+A long agent run keeps its contact through heartbeats. The supervisor sends one every 30 seconds, and each is contact. So a holder with a running agent is not quiet. A holder whose task waits sends no heartbeat. Its claims keep the contact. See [Holders](holders.md#presence-is-the-holder-still-there).
+
 ### Sessions, crashes and retries
 
 The routine keeps the session id in `ctx.memory`, as soon as the harness reports it. The memory is saved at once, so a crash keeps it. The next attempt gives the session id to `run(...)`, and the agent continues its session.

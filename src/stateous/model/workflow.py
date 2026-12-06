@@ -120,6 +120,9 @@ class State:
     task is reserved for its holder, and no failure is counted)."""
     run_limit: str | None = None
     """How long each attempt may run, counted from its claim (see Concepts > Timers)."""
+    quiet_after: str | None = None
+    """How long a holder may stay silent before the token gets `holder_quiet`. None: the
+    control plane's `quiet_after`."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -202,6 +205,7 @@ class Workflow:
         same_holder_of: State | None = None,
         on_silence: Literal["retry", "wait"] = "retry",
         run_limit: str | None = None,
+        quiet_after: str | None = None,
     ) -> State:
         """Add a state to the workflow.
 
@@ -239,6 +243,10 @@ class Workflow:
                 claim gets the full time again. Then the token gets the event
                 `run_limit`. None: no limit. A state with a run limit needs a
                 transition on `run_limit`.
+            quiet_after: How long the task's holder may make no contact before the
+                token gets `holder_quiet`, for example `"5m"`. Contact is any claim,
+                heartbeat, report, note or memory call of the holder. None: the control
+                plane's `quiet_after`, 15 minutes by default.
 
         Returns:
             The state, to use in transitions.
@@ -249,7 +257,8 @@ class Workflow:
                 `parallel`, `join`, `inputs` or `into` breaks a rule of a parallel
                 state. Or `same_holder_of` is not another state of this workflow
                 with a routine, or `on_silence` is not `"retry"` or `"wait"`. Or
-                `run_limit` is not a duration, or the state is a parallel state.
+                `run_limit` or `quiet_after` is not a duration, or the state is a
+                parallel state.
         """
         if name in (START.name, END.name):
             raise DefinitionError(
@@ -265,6 +274,8 @@ class Workflow:
                 f"state {name!r}: retries must be a whole number, 0 or more, not {retries!r}"
             )
         children = self._children(name, parallel, retries)
+        if quiet_after is not None and (problem := duration_problem(quiet_after)):
+            raise DefinitionError(f"state {name!r}: quiet_after: {problem}")
         if run_limit is not None:
             if problem := duration_problem(run_limit):
                 raise DefinitionError(f"state {name!r}: run_limit: {problem}")
@@ -309,6 +320,7 @@ class Workflow:
             same_holder_of=named,
             on_silence=on_silence,
             run_limit=run_limit,
+            quiet_after=quiet_after,
         )
         self.states[name] = declared
         return declared

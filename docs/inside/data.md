@@ -169,8 +169,8 @@ erDiagram
 | `replicas` | One row for each control plane that serves the namespace as a replica (`exclusive=False`). Its clock renews `seen`; a row older than 30 seconds has lapsed. | Serve, and its clock. |
 | `start_keys` | The idempotency key of a start with no id, in its scope, and the token that it made. A retry with the same key gets that token. | Start a token, Purge. |
 | `token_labels` | One row for each label of a token, so a claim or a list can filter by labels. `tokens.labels` has the same labels. | Start a token, Join (a child copies its parent's labels), Purge. |
-| `holders` | One row for each holder, for all scopes. `last_contact` is the last time its supervisor made contact. | Claim a task, Heartbeat. |
-| `quiet_marks` | One row for each token that was told that its holder is quiet, in the current absence. It is deleted when the holder is back. | Lease expiry, Claim a task, Purge. |
+| `holders` | One row for each holder, for all scopes. `last_contact` is the last time its supervisor made contact. | Claim a task, Heartbeat, Report an outcome (also notes and memory writes). |
+| `quiet_marks` | One row for each token that was told that its holder is quiet, in the current absence. It is deleted when the holder is back. | Holder goes quiet, Holder comes back, Purge. |
 | `locks` | The token that holds each lock, by scope, name and key. | Fire an event, Report an outcome, Purge. |
 | `lock_queue` | The tokens that wait for a lock, in the order of `id`. | Fire an event, Report an outcome, Purge. |
 | `released_holders` | One row for each holder and set of labels that `release_all` released. The holder's next claim in that scope deletes it. | Release, Claim a task. |

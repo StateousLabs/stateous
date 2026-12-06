@@ -44,7 +44,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from stateous.control.scope import public_id
+from stateous.control.scope import digest_of, public_id
 from stateous.control.store import tables
 from stateous.control.store.errors import DatabaseHeld, SchemaNotReady
 from stateous.control.store.migrations import head, is_current
@@ -1205,6 +1205,112 @@ class Transaction:
             task.attempt += 1
             return task, reserved
         return None
+
+    # ── presence ────────────────────────────────────────────────────────
+
+    def touch_contact(self, holder: str) -> None:
+        """Make now the holder's last contact: one value for the holder, in every scope.
+        Call it last in a transaction, so that the row is locked for the shortest
+        time and no one waits on it while holding another lock."""
+        dialect = postgresql if self._locks else sqlite
+        self._session.execute(
+            dialect.insert(tables.Holder)
+            .values(holder=holder, last_contact=self.now)
+            .on_conflict_do_update(index_elements=["holder"], set_={"last_contact": self.now})
+            .execution_options(synchronize_session=False)
+        )
+
+    def contact(self, holder: str) -> datetime | None:
+        """The holder's last contact; None for a holder that never made contact."""
+        return self._session.scalar(
+            select(tables.Holder.last_contact).where(tables.Holder.holder == holder)
+        )
+
+    def quiet_candidates(
+        self, *, before: datetime | None = None, token: str | None = None
+    ) -> list[tuple[str, str, str, datetime]]:
+        """The state tasks of active tokens that a holder has (claimed, waiting, or
+        reserved for it) and has not been told about in this absence: (token, state,
+        holder, last contact). With `before`: only holders whose contact is at or before
+        it. With `token`: that token only."""
+        holder = case(
+            (tables.Task.status == "reserved", tables.Task.reserved_for),
+            else_=tables.Task.holder,
+        )
+        query = (
+            select(tables.Task.token, tables.Task.state, holder, tables.Holder.last_contact)
+            .join(tables.Token, tables.Token.token == tables.Task.token)
+            .join(tables.Holder, tables.Holder.holder == holder)
+            .outerjoin(
+                tables.QuietMark,
+                and_(
+                    tables.QuietMark.holder == holder, tables.QuietMark.token == tables.Task.token
+                ),
+            )
+            .where(
+                tables.Token.status == "active",
+                tables.Task.kind == "state",
+                tables.Task.status.in_(("claimed", "waiting", "reserved")),
+                tables.QuietMark.token.is_(None),
+                tables.Holder.last_contact.is_not(None),
+            )
+            .order_by(tables.Task.id)
+        )
+        if before is not None:
+            query = query.where(tables.Holder.last_contact <= before)
+        if token is not None:
+            query = query.where(tables.Task.token == token)
+        return [(t, s, h, c) for t, s, h, c in self._session.execute(query) if h and c]
+
+    def back_marks(self, *, token: str | None = None) -> list[tuple[str, str, datetime]]:
+        """The quiet marks whose holder made contact after the mark: (holder, token,
+        since). With `token`: that token's only."""
+        query = (
+            select(tables.QuietMark.holder, tables.QuietMark.token, tables.QuietMark.since)
+            .join(tables.Holder, tables.Holder.holder == tables.QuietMark.holder)
+            .where(tables.Holder.last_contact > tables.QuietMark.since)
+            .order_by(tables.QuietMark.since, tables.QuietMark.token)
+        )
+        if token is not None:
+            query = query.where(tables.QuietMark.token == token)
+        return [(h, t, s) for h, t, s in self._session.execute(query)]
+
+    def add_mark(self, holder: str, token: str, since: datetime) -> None:
+        """Remember that `token` was told its holder is quiet since `since`."""
+        self._session.add(tables.QuietMark(holder=holder, token=token, since=since))
+        self._session.flush()
+
+    def delete_mark(self, holder: str, token: str) -> None:
+        self._session.execute(
+            delete(tables.QuietMark)
+            .where(tables.QuietMark.holder == holder, tables.QuietMark.token == token)
+            .execution_options(synchronize_session=False)
+        )
+
+    def holder_tasks(
+        self, holder: str, digests: Collection[str] | None = None
+    ) -> list[tables.Task]:
+        """The tasks that `holder` has now: claimed or waiting with that holder, or
+        reserved for it, the oldest first. With `digests`: only tasks of tokens in one of
+        those scopes; None: every scope."""
+        found = list(
+            self._session.scalars(
+                select(tables.Task)
+                .where(
+                    or_(
+                        and_(
+                            tables.Task.status.in_(("claimed", "waiting")),
+                            tables.Task.holder == holder,
+                        ),
+                        and_(tables.Task.status == "reserved", tables.Task.reserved_for == holder),
+                    )
+                )
+                .order_by(tables.Task.id)
+            )
+        )
+        if digests is None:
+            return found
+        return [task for task in found if digest_of(task.token) in digests]
 
     def last_claim(self, supervisor: str) -> tables.Claim:
         """The last claim of `supervisor` that named a request id. Locked on Postgres

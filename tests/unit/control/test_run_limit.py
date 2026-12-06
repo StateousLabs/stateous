@@ -228,3 +228,25 @@ def test_a_run_limit_whose_guards_all_miss_is_event_dropped_and_the_token_stays(
     assert dropped[0].data["reason"] == "no guard matched 'run_limit' from 'work', and no otherwise"
     assert engine.get("T-1").status == "active"
     assert engine.heartbeat(HOLDER, [grant.task]) == []
+
+
+def test_a_run_limit_that_two_overlapping_guards_both_match_is_dropped_and_the_token_stays() -> (
+    None
+):
+    clock = Clock()
+    doc = document(take=False, retries=1)
+    doc["transitions"] += [
+        {"from": "work", "to": "__end__", "on": "run_limit", "when": "count('run_limit') >= 0"},
+        {"from": "work", "to": "work", "on": "run_limit", "when": "count('run_limit') >= 1"},
+    ]  # a hand-made graph file: the compiler refuses guards that can both hold
+    engine = new_engine(doc, clock=clock)
+    engine.start("T-1", {})
+    grant = claim(engine)
+
+    hold_for(engine, clock, grant, 61)
+
+    [dropped] = [e for e in engine.history("T-1") if e.kind == "event_dropped"]
+    assert dropped.data["event"] == "run_limit"
+    assert "matched more than one guard" in dropped.data["reason"]
+    assert engine.get("T-1").status == "active"  # never failed
+    assert engine.heartbeat(HOLDER, [grant.task]) == []

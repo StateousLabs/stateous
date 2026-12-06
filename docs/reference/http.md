@@ -234,6 +234,31 @@ The answer is `204`.
 
 So a late report of an old attempt cannot land on a new attempt. The supervisor always sends the attempt of its grant. A request without `attempt` is for the current attempt.
 
+## Holders
+
+### `GET /holders/{id}`
+
+What the control plane knows of a holder: the supervisor name, or what `holder_of` gave. A name with a space or `/` is sent percent-encoded.
+
+The answer:
+
+```json
+{
+  "holder": "my laptop",
+  "last_contact": "2026-10-06T09:00:00Z",
+  "quiet": false,
+  "tasks": [{"task": 2, "token": "TICKET-1", "state": "coding", "status": "claimed", "attempt": 1}]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `last_contact` | The holder's last claim, heartbeat, report, note or memory call, over all scopes. `null` if there was none. |
+| `quiet` | `true` when a listed task is past its state's `quiet_after`, or the plane's. |
+| `tasks` | The tasks that the holder has: `status` is `claimed`, `waiting` or `reserved`. A scoped caller sees the tasks of its scope. |
+
+An unknown holder answers `last_contact` `null`, `quiet` `false` and no tasks. The authorizer checks `read`; a refusal is `forbidden` (403). The route is not in `routes="tasks"`.
+
 ## Refusals
 
 A refusal has a sentence and a code:

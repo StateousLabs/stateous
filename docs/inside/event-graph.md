@@ -19,6 +19,8 @@ flowchart TD
     report["Report an outcome"]
     lease["Lease expiry"]
     timer["Timer fires"]
+    quiet["Holder goes quiet"]
+    back["Holder comes back"]
     pause["Pause and resume"]
     cancel["Cancel"]
     purge["Purge"]
@@ -30,6 +32,8 @@ flowchart TD
     serve -.->|"GET /health answers"| supstart
     serve -->|"clock tick, each second"| lease
     serve -->|"clock tick, each second"| timer
+    serve -->|"clock tick, each second"| quiet
+    serve -->|"clock tick, each second"| back
 
     supstart -->|"outbox sent"| claim
     start -->|"task_queued"| claim
@@ -45,6 +49,13 @@ flowchart TD
     fire -->|"task_cancelled"| beat
     timer -->|"event_accepted, task_queued"| claim
     timer -->|"run_limit taken: task_cancelled"| beat
+
+    claim -->|"holders.last_contact"| back
+    beat -->|"holders.last_contact"| back
+    report -->|"holders.last_contact"| back
+    quiet -->|"quiet_marks: the holder is told"| back
+    quiet -->|"event_accepted: the move, task_queued"| claim
+    back -->|"event_accepted: the move, task_queued"| claim
 
     beat -.->|"no heartbeat for 2 minutes"| lease
     lease -->|"task_retrying"| claim
@@ -68,6 +79,7 @@ flowchart TD
 - **The start.** A person compiles and serves the workflow. Then the clock of `serve` starts [Lease expiry](workflows.md#lease-expiry) and [Timer fires](workflows.md#timer-fires) each second.
 - **The main loop.** A token enters a state, and `task_queued` lets a supervisor claim the task. The routine returns, and its report moves the token to the next state. This queues the next task.
 - **Failures.** A failed report or an ended lease records `task_retrying`, and the task is queued again. With no retries left, the token gets `error`, or it fails.
+- **Presence.** Each claim, heartbeat, report, note and memory write is contact. After a quiet time, the clock fires `holder_quiet` on the token. After the holder's next contact, the clock fires `holder_back`.
 - **Lost work.** When a token leaves a state, or is cancelled, `task_cancelled` makes the next heartbeat answer the task as lost. The supervisor then cancels its routine.
 - **Parallel states.** Entering a parallel state records `branch_started`, and starts each child token. A child that completes or fails starts the join of its parent.
 - **The end of the data.** A token that ended can be purged when a person or a program asks. The purge emits no ledger entry, because it deletes the ledger of the token. A late report of a purged task gets `task_not_found`.

@@ -20,6 +20,8 @@ WORKFLOWS = [
     "Report an outcome",
     "Lease expiry",
     "Timer fires",
+    "Holder goes quiet",
+    "Holder comes back",
     "Pause and resume",
     "Cancel",
     "Join of a parallel state",

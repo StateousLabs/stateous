@@ -116,6 +116,28 @@ def test_a_bad_timeout_is_refused_by_state(sdlc_document: dict[str, Any]) -> Non
         load_graph(json.dumps(sdlc_document))
 
 
+@pytest.mark.parametrize("option", ["run_limit", "quiet_after"])
+def test_a_bad_run_limit_or_quiet_after_is_refused_by_state(
+    sdlc_document: dict[str, Any], option: str
+) -> None:
+    sdlc_document["states"]["testing"][option] = "soon"
+
+    with pytest.raises(
+        GraphFileError, match=rf"state 'testing': {option}: 'soon' is not a duration"
+    ):
+        load_graph(json.dumps(sdlc_document))
+
+
+def test_a_run_limit_on_a_parallel_state_is_refused(sdlc_document: dict[str, Any]) -> None:
+    sdlc_document["states"]["testing"]["parallel"] = ["review"]
+    sdlc_document["states"]["testing"]["run_limit"] = "1h"
+
+    with pytest.raises(
+        GraphFileError, match="state 'testing': run_limit is for a state with a routine"
+    ):
+        load_graph(json.dumps(sdlc_document))
+
+
 @pytest.mark.parametrize("retries", [-1, 1.5, True, "2", None])
 def test_bad_retries_are_refused_by_state(sdlc_document: dict[str, Any], retries: Any) -> None:
     sdlc_document["states"]["testing"]["retries"] = retries

@@ -7,7 +7,7 @@ are checked against the JSON Schemas in the document.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -56,6 +56,8 @@ class StateSpec:
     """`wait`: a lease that ends is silence, not a failed attempt."""
     run_limit: str | None = None
     """How long each attempt may run, from its claim."""
+    quiet_after: str | None = None
+    """How long a holder may stay silent before `holder_quiet`; None: the plane's."""
 
 
 @dataclass(frozen=True)
@@ -105,6 +107,11 @@ class Graph:
 
     def state(self, name: str) -> StateSpec:
         return self._states[name]
+
+    @property
+    def states(self) -> Mapping[str, StateSpec]:
+        """The workflow's states, by name."""
+        return self._states
 
     def declares(self, event: str) -> bool:
         """Whether the workflow declares `event`. Stateous's own events are not declared."""
@@ -176,6 +183,7 @@ def _state(name: str, spec: dict[str, Any]) -> StateSpec:
         same_holder_of=spec.get("same_holder_of"),
         on_silence=spec.get("on_silence", "retry"),
         run_limit=spec.get("run_limit"),
+        quiet_after=spec.get("quiet_after"),
     )
 
 

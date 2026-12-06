@@ -599,3 +599,21 @@ def test_run_limit_is_operational() -> None:
     short, long, none = graph("10m"), graph("2h"), graph(None)
     assert short != long
     assert structure(short) == structure(long) == structure(none)
+
+
+def test_quiet_after_is_operational() -> None:
+    def graph(quiet_after: str | None) -> dict[str, Any]:
+        flow = Workflow("w")
+        work = flow.state("work", quiet_after=quiet_after)
+        flow.transition(START, work)
+        flow.transition(work, END, on=flow.event("done"))
+        return compile_workflow(flow)
+
+    short, long, none = graph("5m"), graph("2h"), graph(None)
+    assert short != long
+    assert structure(short) == structure(long) == structure(none)
+
+
+def test_quiet_after_must_be_a_duration() -> None:
+    with pytest.raises(DefinitionError, match="state 'work': quiet_after"):
+        Workflow("w").state("work", quiet_after="soon")

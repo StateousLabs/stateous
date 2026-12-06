@@ -58,6 +58,8 @@ from stateous.control.scope import (
     scope_digest,
 )
 from stateous.control.store import Store
+from stateous.control.views import Holder
+from stateous.model.durations import duration_problem, parse_duration
 from stateous.model.graph_file import load_graph
 from stateous.model.wire import Outcome, TaskGrant
 
@@ -102,6 +104,11 @@ class ControlPlane:
     call's transaction, so a bad value changes nothing. With none, the holder is the
     supervisor name.
 
+    `quiet_after` is how long a holder may make no contact before the tokens of its
+    tasks get `holder_quiet`, for the states that set none (`state(quiet_after=)`).
+    Contact is any claim, heartbeat, report, note or memory call of the holder. A
+    duration such as `"15m"`, the default.
+
     `exclusive=False` (Postgres only) makes this control plane one of several
     replicas of the namespace: it takes no hold, and its clock runs beside theirs.
     `direct` is a direct connection for session-level work (the hold, LISTEN), for a
@@ -122,7 +129,10 @@ class ControlPlane:
         scope: Sequence[str] = (),
         scope_of: ScopeOf | None = None,
         holder_of: HolderOf | None = None,
+        quiet_after: str = "15m",
     ) -> None:
+        if problem := duration_problem(quiet_after):
+            raise ValueError(f"quiet_after: {problem}")
         self._authorize = authorize
         self._holder_of = holder_of
         self._scope_keys = _scope_keys(scope)
@@ -140,7 +150,13 @@ class ControlPlane:
             direct=direct,
         )
         try:
-            self._engine = Engine(self._store, self._graph, clock=now, lease=lease)
+            self._engine = Engine(
+                self._store,
+                self._graph,
+                clock=now,
+                lease=lease,
+                quiet_after=parse_duration(quiet_after),
+            )
             self._check_scope()
             self._check_graph()
         except BaseException:
@@ -386,6 +402,7 @@ class ControlPlane:
         A repeat with the same `request` gets the same grant again."""
         wanted = self._with_scope(labels, self._scope(scope, caller))
         if wanted is None:
+            self._engine.touch(self.holder_for(supervisor, caller=caller))  # nothing can match
             return None
         self._allow(caller, "claim", wanted)
         holder = self.holder_for(supervisor, caller=caller)
@@ -438,21 +455,13 @@ class ControlPlane:
         outside = self._outside_scope(tasks, scope, caller)
         tasks = [t for t in tasks if t not in outside]
         if self._authorize is None:
-            lost = (
-                set(self._engine.heartbeat(supervisor, tasks, holder=holder))
-                if tasks
-                else set[int]()
-            )
+            lost = set(self._engine.heartbeat(supervisor, tasks, holder=holder))
             return sorted(lost | outside)
         labels = self._engine.task_labels(tasks)
         check = self._authorize
         refused = {t for t, found in labels.items() if not check(caller, "heartbeat", found)}
         allowed = [t for t in tasks if t not in refused]
-        lost = (
-            set(self._engine.heartbeat(supervisor, allowed, holder=holder))
-            if allowed
-            else set[int]()
-        )
+        lost = set(self._engine.heartbeat(supervisor, allowed, holder=holder))
         return sorted(lost | refused | outside)
 
     def note(
@@ -488,6 +497,23 @@ class ControlPlane:
         holder = self.holder_for(supervisor, caller=caller)
         self._engine.set_memory(
             task, key, value, supervisor=supervisor, holder=holder, attempt=attempt
+        )
+
+    def holder(self, holder: str, *, scope: Scope = None, caller: object = None) -> Holder:
+        """What the control plane knows of `holder`: its last contact (one value over all
+        scopes), whether it is quiet, and its tasks in the call's scope. The authorizer
+        checks `read` with the scope's labels. An unknown holder has no contact, is not
+        quiet and has no tasks."""
+        in_scope = self._scope(scope, caller)
+        scoped = None if in_scope is None or isinstance(in_scope, AllScopes) else in_scope
+        self._allow(caller, "read", scoped or {})
+        digests = None if scoped is None else {scope_digest(scoped)}
+        contact, tasks = self._engine.holder_view(holder, digests=digests)
+        return Holder(
+            holder=holder,
+            last_contact=contact,
+            quiet=self._engine.is_quiet(contact, tasks),
+            tasks=tasks,
         )
 
     # ── scopes ──────────────────────────────────────────────────────────
@@ -845,6 +871,9 @@ class AsCaller:
 
     def heartbeat(self, supervisor: str, tasks: Collection[int]) -> list[int]:
         return self.plane.heartbeat(supervisor, tasks, caller=self.caller)
+
+    def holder(self, holder: str) -> Holder:
+        return self.plane.holder(holder, caller=self.caller)
 
     def note(self, task: int, text: str, *, supervisor: str, attempt: int | None = None) -> None:
         self.plane.note(task, text, supervisor=supervisor, attempt=attempt, caller=self.caller)

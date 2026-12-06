@@ -13,6 +13,7 @@ import pytest
 from stateous.control.api import MAX_BODY, MAX_DEPTH
 from stateous.control.engine import (
     DEFAULT_LEASE,
+    DEFAULT_QUIET_AFTER,
     KEY_LENGTH,
     MAX_HOLDER,
     MAX_LABEL_VALUE,
@@ -55,6 +56,7 @@ def listed(numbers: list[str]) -> str:
 
 
 LEASE = minutes(DEFAULT_LEASE)
+QUIET = minutes(DEFAULT_QUIET_AFTER)
 EARLY = [str(int(delay)) for delay in BACKOFF[:-1]]
 LAST = seconds(BACKOFF[-1])
 MIB = MAX_BODY // 2**20
@@ -80,7 +82,11 @@ SAID: dict[str, list[str]] = {
         f"up to {NOTE_LENGTH} characters",
         f"1 to {MEMORY_KEY_LENGTH} characters",
     ],
-    "concepts/timers.md": [f"The longest is `{MAX_DURATION_DAYS}d`"],
+    "concepts/timers.md": [
+        f"The longest is `{MAX_DURATION_DAYS}d`",
+        f"The plane's default is {QUIET}.",
+    ],
+    "concepts/holders.md": [f'It is `"{int(DEFAULT_QUIET_AFTER.total_seconds() // 60)}m"` unless'],
     "how-to/write-a-workflow.md": [f"The longest is `{MAX_DURATION_DAYS}d`"],
     "how-to/run-supervisors.md": [
         f"after {listed(EARLY)} seconds, then every {LAST}",

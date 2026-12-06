@@ -58,6 +58,13 @@ When the time is over, the token gets the event `run_limit`, with the payload `{
 
 If the state has no transition on `run_limit`, or every guard misses, the control plane records `event_dropped` with the reason. The token stays, and the task goes on. A Stateous event never fails the token.
 
+### The clock also watches holders
+
+At each tick, the clock fires two more events of Stateous, from the contact of holders. They are not timers in the database. See [Holders](holders.md#presence-is-the-holder-still-there).
+
+- `holder_quiet`: the holder of a token's task made no contact for `quiet_after`. Set `quiet_after="5m"` on a state. The plane's default is 15 minutes.
+- `holder_back`: the holder made contact again. It fires at the next tick after the contact.
+
 ## Example
 
 In `sdlc`, the state `coding` has a timeout of 6 hours:

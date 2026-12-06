@@ -85,6 +85,8 @@ def _state(flow: Workflow, state: State) -> dict[str, Any]:
         out["on_silence"] = "wait"
     if state.run_limit is not None:
         out["run_limit"] = state.run_limit
+    if state.quiet_after is not None:
+        out["quiet_after"] = state.quiet_after
     return out
 
 

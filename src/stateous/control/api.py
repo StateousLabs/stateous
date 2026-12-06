@@ -46,6 +46,7 @@ from stateous.control.errors import (
     TokenNotFound,
 )
 from stateous.control.plane import ControlPlane
+from stateous.control.views import Holder
 from stateous.control.waiting import WaitingClaims
 from stateous.model.wire import Outcome, TaskGrant, WireError
 
@@ -85,6 +86,8 @@ class Served(Protocol):
     ) -> Callable[[], None]: ...
 
     def holder_for(self, supervisor: str) -> str: ...
+
+    def holder(self, holder: str) -> Holder: ...
 
     def start(
         self,
@@ -249,6 +252,11 @@ def create_app(
         purged = await run_in_threadpool(lambda: on(request).purge(token))
         return JSONResponse({"token": purged.token, "purged": purged.purged})
 
+    async def holder_view(request: Request) -> Response:
+        name: str = request.path_params["holder"]
+        view = await run_in_threadpool(lambda: on(request).holder(name))
+        return JSONResponse(view.to_json())
+
     async def workflow(request: Request) -> Response:
         return JSONResponse(document)
 
@@ -337,6 +345,7 @@ def create_app(
         Route("/tokens/{token}/resume", steer("resume"), methods=["POST"]),
         Route("/tokens/{token}/cancel", steer("cancel"), methods=["POST"]),
         Route("/tokens/{token}/purge", purge, methods=["POST"]),
+        Route("/holders/{holder:path}", holder_view, methods=["GET"]),
         Route("/workflow", workflow, methods=["GET"]),
         *task_routes,
     ]

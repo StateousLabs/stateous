@@ -54,6 +54,8 @@ from stateous.control.errors import (
 from stateous.control.graph import (
     END,
     ERROR,
+    HOLDER_BACK,
+    HOLDER_QUIET,
     JOINED,
     OWN_EVENTS,
     RUN_LIMIT,
@@ -65,6 +67,7 @@ from stateous.control.graph import (
 )
 from stateous.control.scope import public_id
 from stateous.control.store import Store, Transaction, tables
+from stateous.control.views import TaskRef
 from stateous.model.durations import duration_problem, parse_duration
 from stateous.model.guards import GuardInput, evaluate
 from stateous.model.wire import EventRecord, Outcome, Schedule, TaskGrant
@@ -74,6 +77,9 @@ log = logging.getLogger("stateous.engine")
 
 DEFAULT_LEASE = timedelta(minutes=2)
 """How long a claimed task stays with its supervisor without a heartbeat."""
+DEFAULT_QUIET_AFTER = timedelta(minutes=15)
+"""How long a holder may make no contact before its tokens get `holder_quiet`, when a
+state sets no `quiet_after`."""
 
 ENDED = ("completed", "failed", "cancelled")
 """A token in one of these statuses never moves again."""
@@ -193,12 +199,15 @@ class Engine:
         *,
         clock: Callable[[], datetime] = utcnow,
         lease: timedelta = DEFAULT_LEASE,
+        quiet_after: timedelta = DEFAULT_QUIET_AFTER,
     ) -> None:
         self.store = store
         self.graph = graph
         self.clock = clock
         """The time of each transaction. Tests give a clock that they move by hand."""
         self.lease = lease
+        self.quiet_after = quiet_after
+        """How long a holder may make no contact when its state sets no `quiet_after`."""
         self.graphs: dict[str, Graph] = {graph.name: graph}
         """The main workflow and each child workflow, by name."""
         for name in graph.workflows:
@@ -755,30 +764,44 @@ class Engine:
         wanted = check_labels(labels)
         if request is not None:
             _check_request(request)
+        with self._transaction() as tx:
+            grant = self._claim(tx, supervisor, claimer, states, request, wanted)
+            tx.touch_contact(claimer)  # a claim that got nothing is contact too
+            return grant
+
+    def _claim(
+        self,
+        tx: Transaction,
+        supervisor: str,
+        claimer: str,
+        states: Collection[str],
+        request: str | None,
+        wanted: dict[str, str],
+    ) -> TaskGrant | None:
+        """One claim inside the transaction `tx`: the grant, or None."""
         if not states and request is None:
             return None
-        with self._transaction() as tx:
-            if request is not None:
-                try:
-                    if grant := self._repeat(tx, supervisor, claimer, request, wanted):
-                        return grant
-                except _OtherLabels:
-                    return None  # the request id is a claim of other labels: change nothing
-            claimed = tx.claim_task(supervisor, claimer, states, wanted) if states else None
-            task = None if claimed is None else claimed[0]
-            if request is not None:
-                tx.remember_claim(supervisor, request, task)
-            if claimed is None:
-                return None
-            task, reserved = claimed
-            task.lease_until = tx.now + self.lease
-            self._start_run_limit(tx, task, claimer)
-            tx.append(
-                task.token, "task_claimed",
-                task=task.id, supervisor=supervisor, holder=claimer, attempt=task.attempt,
-                reserved=reserved,
-            )  # fmt: skip
-            return self._grant(tx, task, reserved=reserved)
+        if request is not None:
+            try:
+                if grant := self._repeat(tx, supervisor, claimer, request, wanted):
+                    return grant
+            except _OtherLabels:
+                return None  # the request id is a claim of other labels: change nothing
+        claimed = tx.claim_task(supervisor, claimer, states, wanted) if states else None
+        task = None if claimed is None else claimed[0]
+        if request is not None:
+            tx.remember_claim(supervisor, request, task)
+        if claimed is None:
+            return None
+        task, reserved = claimed
+        task.lease_until = tx.now + self.lease
+        self._start_run_limit(tx, task, claimer)
+        tx.append(
+            task.token, "task_claimed",
+            task=task.id, supervisor=supervisor, holder=claimer, attempt=task.attempt,
+            reserved=reserved,
+        )  # fmt: skip
+        return self._grant(tx, task, reserved=reserved)
 
     def _start_run_limit(self, tx: Transaction, task: tables.Task, holder: str) -> None:
         """A claim starts the attempt's run limit, if its state has one: the timer is tied
@@ -898,11 +921,12 @@ class Engine:
         attempt = outcome.attempt if attempt is None else attempt
         waiting = outcome.kind == "waiting"
         with self._transaction() as tx:
-            held = self._worked_task(
-                tx, task, _holder(holder, supervisor), waiting=waiting, attempt=attempt
-            )
+            who = _holder(holder, supervisor)
+            held = self._worked_task(tx, task, who, waiting=waiting, attempt=attempt)
             row = self._existing(tx, held.token)
             result = self._report(tx, row, held, outcome)
+            if not isinstance(result, Exception):  # a refused outcome is no contact
+                tx.touch_contact(who)
         return _settled(result)
 
     @_retried
@@ -915,7 +939,9 @@ class Engine:
         The supervisor stops the routines of those tasks."""
         _check_supervisor(supervisor)
         with self._transaction() as tx:
-            renewed = tx.renew_leases(_holder(holder, supervisor), tasks, tx.now + self.lease)
+            caller = _holder(holder, supervisor)
+            renewed = tx.renew_leases(caller, tasks, tx.now + self.lease)
+            tx.touch_contact(caller)
         return sorted(set(tasks) - renewed)
 
     @_retried
@@ -935,10 +961,10 @@ class Engine:
         if not 0 < len(line) <= NOTE_LENGTH:
             raise InvalidPayload(f"a note is 1 to {NOTE_LENGTH} characters")
         with self._transaction() as tx:
-            held = self._worked_task(
-                tx, task, _holder(holder, supervisor), waiting=False, attempt=attempt
-            )
+            who = _holder(holder, supervisor)
+            held = self._worked_task(tx, task, who, waiting=False, attempt=attempt)
             tx.append(held.token, "note", task=held.id, text=line)
+            tx.touch_contact(who)
 
     @_retried
     def set_memory(
@@ -964,15 +990,15 @@ class Engine:
             except (TypeError, ValueError) as error:
                 raise InvalidPayload(f"the value of {key!r} is not JSON: {error}") from None
         with self._transaction() as tx:
-            held = self._worked_task(
-                tx, task, _holder(holder, supervisor), waiting=False, attempt=attempt
-            )
+            who = _holder(holder, supervisor)
+            held = self._worked_task(tx, task, who, waiting=False, attempt=attempt)
             if value is None:
                 if tx.forget(held.token, held.state, key):
                     tx.append(held.token, "memory_deleted", state=held.state, memory_key=key)
             else:
                 tx.set_memory(held.token, held.state, key, value)
                 tx.append(held.token, "memory_set", state=held.state, memory_key=key)
+            tx.touch_contact(who)
 
     def _worked_task(
         self,
@@ -1151,8 +1177,11 @@ class Engine:
         """What the clock does: end the leases of tasks whose supervisors stopped
         answering, then fire each timer that is due (a timeout is one). Each in its
         own transaction, which looks again: a token that moved meanwhile is left
-        alone. Returns how many leases ended and timers fired."""
-        return self._end_leases() + self._fire_timers()
+        alone. Then tell the tokens of a quiet holder, and of a holder that is back.
+        Returns how many leases ended and timers fired: presence events are not counted."""
+        ended = self._end_leases() + self._fire_timers()
+        self._presence()
+        return ended
 
     def _end_leases(self) -> int:
         """A task whose lease ended counts as a failed attempt. Under `on_silence="wait"`
@@ -1223,6 +1252,117 @@ class Engine:
                         tx.append(row.token, "event_rejected", event=timer.event, reason=refusal)
                 fired += 1
         return fired
+
+    # ── presence ────────────────────────────────────────────────────────
+
+    def _presence(self) -> int:
+        """`holder_back` for each token told that its holder is quiet, whose holder made
+        contact since; then `holder_quiet` for each token whose holder has made none for
+        its state's `quiet_after`. One token in each transaction, read again under its
+        lock. Collector tasks raise neither (they are not state tasks)."""
+        return self._holders_back() + self._holders_quiet()
+
+    def _holders_back(self) -> int:
+        with self._transaction() as tx:
+            marks = tx.back_marks()
+        fired = 0
+        for holder, token, _ in marks:
+            with self._transaction() as tx:
+                row = tx.token(token)
+                again = [m for m in tx.back_marks(token=token) if m[0] == holder]
+                if not again:
+                    continue  # it was handled meanwhile
+                since = again[0][2]
+                tx.delete_mark(holder, token)
+                if row is None or row.status != "active" or not self._held_by(tx, row, holder):
+                    continue  # the token moved on, or another holder has its task now
+                payload = {"holder": holder, "quiet_since": _iso(since)}
+                self._fire_own(tx, row, HOLDER_BACK, payload)
+                fired += 1
+        return fired
+
+    def _holders_quiet(self) -> int:
+        with self._transaction() as tx:
+            candidates = tx.quiet_candidates(before=tx.now - self._shortest_quiet_after())
+        fired = 0
+        for token in dict.fromkeys(token for token, *_ in candidates):
+            with self._transaction() as tx:
+                row = tx.token(token)
+                if row is None or row.status != "active":
+                    continue
+                spec = self._graph(row)
+                for _, state, holder, contact in tx.quiet_candidates(token=token):
+                    if tx.now - contact < self._quiet_after_of(spec.state(state).quiet_after):
+                        continue
+                    tx.add_mark(holder, token, contact)
+                    self._fire_own(
+                        tx, row, HOLDER_QUIET, {"holder": holder, "since": _iso(contact)}
+                    )
+                    fired += 1
+                    break  # one event for each token in each tick
+        return fired
+
+    def _shortest_quiet_after(self) -> timedelta:
+        """The least `quiet_after` of the plane and of every state: a holder whose contact
+        is newer cannot be quiet for any state."""
+        spans = [self.quiet_after]
+        for graph in self.graphs.values():
+            spans += [
+                parse_duration(spec.quiet_after)
+                for spec in graph.states.values()
+                if spec.quiet_after is not None
+            ]
+        return min(spans)
+
+    def _quiet_after_of(self, quiet_after: str | None) -> timedelta:
+        return self.quiet_after if quiet_after is None else parse_duration(quiet_after)
+
+    def _held_by(self, tx: Transaction, row: tables.Token, holder: str) -> bool:
+        """Whether the token's state task is claimed, waiting or reserved, and `holder`
+        has it."""
+        return tx.current_holders([row.token]).get(row.token) == holder
+
+    def touch(self, holder: str) -> None:
+        """Make now the holder's last contact, for a call that is contact but reaches
+        no task: a claim that names no state."""
+        with self._transaction() as tx:
+            tx.touch_contact(holder)
+
+    def holder_view(
+        self, holder: str, *, digests: Collection[str] | None
+    ) -> tuple[datetime | None, list[TaskRef]]:
+        """The holder's last contact, one value over all scopes (None: never), and its
+        tasks: claimed or waiting with it, or reserved for it. With `digests`: only the
+        tasks of tokens in those scopes."""
+        with self._transaction() as tx:
+            contact = tx.contact(holder)
+            tasks = tx.holder_tasks(holder, digests)
+            refs = [
+                TaskRef(
+                    task=task.id,
+                    token=public_id(task.token),
+                    state=_claim_name(self._existing(tx, task.token), task.state),
+                    status=cast("Literal['claimed', 'waiting', 'reserved']", task.status),
+                    attempt=task.attempt,
+                )
+                for task in tasks
+            ]
+        return (None if contact is None else contact.replace(tzinfo=UTC)), refs
+
+    def is_quiet(self, last_contact: datetime | None, tasks: Collection[TaskRef]) -> bool:
+        """Whether a listed task is past its state's `quiet_after`, or the plane's:
+        `now - last_contact >= quiet_after` of that task's state. No contact, or no
+        task: not quiet."""
+        if last_contact is None:
+            return False
+        now = self.clock()
+        waited = (now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)) - last_contact
+        for task in tasks:
+            workflow, _, state = task.state.rpartition("/")
+            graph = self.graphs[workflow] if workflow else self.graph
+            if waited >= self._quiet_after_of(graph.state(state).quiet_after):
+                return True
+        return False
 
     def _fire_own(
         self, tx: Transaction, row: tables.Token, event: str, payload: dict[str, Any]

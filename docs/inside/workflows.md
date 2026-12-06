@@ -49,7 +49,7 @@ Actor-initiated. A person runs `stateous compile FLOW`. `stateous init workflow`
 | | Fields |
 |---|---|
 | In | `flow.py` (a `Workflow`: name, context model, states, events, transitions) and `schemas.py` (the models). |
-| Out | The graph document: `stateous` (the file format, 1), `workflow`, `context`, `states` (each with `emits`, or `parallel`, `join`, `inputs`, `into`; and `timeout`, `retries`, `run_limit`), `events` (each with `payload` and `into`), `transitions` (`from`, `to`, `on`, `when`, `otherwise`), `workflows` (the child workflows), `schemas`. |
+| Out | The graph document: `stateous` (the file format, 1), `workflow`, `context`, `states` (each with `emits`, or `parallel`, `join`, `inputs`, `into`; and `timeout`, `retries`, `run_limit`, `quiet_after`), `events` (each with `payload` and `into`), `transitions` (`from`, `to`, `on`, `when`, `otherwise`), `workflows` (the child workflows), `schemas`. |
 
 ## Serve
 
@@ -186,12 +186,13 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 
 1. The supervisor makes a request id, and sends `POST /tasks/claim` with its name, its states, the id and `wait`.
 2. The control plane works out the holder of the call: the supervisor name, or what `holder_of` returns. A bad holder id is refused before anything changes.
-3. If the id repeats the supervisor's last claim, and its holder still holds that attempt, the control plane gives the same task again. It renews the lease.
-4. Else it looks at 20 tasks of these states whose tokens are active. It takes those reserved for the claim's holder first, then the queued ones. Each group is oldest first. A task reserved for another holder is never a candidate. On Postgres, it skips a task whose token is locked by a different request.
-5. It marks the task `claimed`, and records its holder and the time. A reserved task loses its reservation. It adds 1 to its attempt, and sets a lease of 2 minutes. If the state has a `run_limit`, it sets a timer of kind `run_limit` for this attempt, with `holder` and `attempt`.
-6. It keeps the request id and the task in the table `claims`.
-7. It answers the grant: the task, with the token's context, the routine's memory and `reserved`.
-8. The supervisor runs the routine of the state. After a lost answer, it sends the claim again with the same id.
+3. Whatever the claim gets, even no task, it makes now the holder's last contact.
+4. If the id repeats the supervisor's last claim, and its holder still holds that attempt, the control plane gives the same task again. It renews the lease.
+5. Else it looks at 20 tasks of these states whose tokens are active. It takes those reserved for the claim's holder first, then the queued ones. Each group is oldest first. A task reserved for another holder is never a candidate. On Postgres, it skips a task whose token is locked by a different request.
+6. It marks the task `claimed`, and records its holder and the time. A reserved task loses its reservation. It adds 1 to its attempt, and sets a lease of 2 minutes. If the state has a `run_limit`, it sets a timer of kind `run_limit` for this attempt, with `holder` and `attempt`.
+7. It keeps the request id and the task in the table `claims`.
+8. It answers the grant: the task, with the token's context, the routine's memory and `reserved`.
+9. The supervisor runs the routine of the state. After a lost answer, it sends the claim again with the same id.
 
 **Actors**
 
@@ -214,7 +215,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 | | Fields |
 |---|---|
 | In | `supervisor`, `states` (a child's state is `<workflow>/<state>`), `request`. |
-| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`), `reserved`. `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. `timers`: a row of kind `run_limit`, for a state with a run limit. |
+| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`), `reserved`. `holders.last_contact`. `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. `timers`: a row of kind `run_limit`, for a state with a run limit. |
 
 ## Heartbeat
 
@@ -225,7 +226,7 @@ Scheduled. Every 30 seconds, while the supervisor has running routines.
 **Steps**
 
 1. The supervisor sends `POST /tasks/heartbeat` with its name and the ids of its running tasks.
-2. The control plane works out the holder of the call. It moves the lease of each task that this holder still holds to 2 minutes from now.
+2. The control plane works out the holder of the call. It moves the lease of each task that this holder still holds to 2 minutes from now, and makes now the holder's last contact.
 3. It answers the other tasks as lost: the token left the state, the token was cancelled, or the lease ended.
 4. The supervisor cancels the `async def` routine of each lost task, and drops its messages from the outbox. It ignores the result of a `def` routine.
 
@@ -250,7 +251,7 @@ Scheduled. Every 30 seconds, while the supervisor has running routines.
 | | Fields |
 |---|---|
 | In | `supervisor`, `tasks` (task ids, at most 1000). |
-| Out | `lost` (task ids). `tasks.lease_until`. |
+| Out | `lost` (task ids). `tasks.lease_until`. `holders.last_contact`. |
 
 ## Report an outcome
 
@@ -263,7 +264,7 @@ Event-initiated: a routine returned or raised. Also actor-initiated: someone rep
 1. While the routine runs, each note and memory write goes to the outbox, then to the control plane, in order.
 2. The supervisor turns the result into an outcome: an event, `waiting` for `None`, or `failed` for an exception or a bad result.
 3. It waits until the notes and memory writes are sent. Then it writes the report to the outbox, and sends it with the attempt of its grant.
-4. The control plane checks that the task is still worked on, by the holder of the call, on this attempt.
+4. The control plane checks that the task is still worked on, by the holder of the call, on this attempt. A report, note or memory write that it accepts makes now the holder's last contact.
 5. A report of any kind stops the attempt's run limit. `failed`: it counts a failed attempt. It queues the task again while retries are left. Else the token gets the event `error`, or fails.
 6. `waiting`: it saves the context changes and the timers, and the task waits.
 7. An event: it checks the event and the payload, and chooses the transition with the changed context. A paused token holds the event.
@@ -376,6 +377,77 @@ Scheduled. Each tick of the clock of [Serve](#serve) looks for pending timers th
 |---|---|
 | In | `timers`: `token`, `state`, `visit`, `event`, `payload`, `due_at`, `kind` (`timeout`, `timer`, `run_limit` or `release`). For a run limit, `payload` is `holder` and `attempt`. |
 | Out | `timers.status` (`fired`). The token's move. |
+
+## Holder goes quiet
+
+**Trigger**
+
+Scheduled. Each tick of the clock of [Serve](#serve), after [Timer fires](#timer-fires).
+
+**Steps**
+
+1. Find the tasks of kind `state` that a holder has (claimed, waiting or reserved for it), of active tokens, and that have no quiet mark. Skip a holder whose contact is newer than the shortest `quiet_after`.
+2. For each token, in its own transaction: read it again under its lock.
+3. Take the holder's last contact. If `now - last contact` is less than the `quiet_after` of the token's state, or of the plane, skip the token.
+4. Insert a quiet mark for the holder and the token, with `since` set to the last contact.
+5. Fire `holder_quiet` as an own event of Stateous: a transition takes it; else, or when every guard misses, record `event_dropped` with the reason, and the token stays. A paused token holds it.
+
+**Actors**
+
+- Human: none.
+- AI: none.
+- System: the clock, the control plane, the database.
+
+**Events**
+
+| On | Emitted |
+|---|---|
+| a transition takes it | Ledger: `event_accepted` for `holder_quiet`, with `{"holder", "since"}`, and the move. |
+| no transition, or no guard matches | Ledger: `event_dropped` (`event`, `reason`). The token stays. |
+| a paused token | Ledger: `event_deferred`. |
+| the holder is in contact | Nothing. |
+| a second tick in the same absence | Nothing: the quiet mark stays until [Holder comes back](#holder-comes-back). |
+
+**Data**
+
+| | Fields |
+|---|---|
+| In | `holders.last_contact`. `tasks`: `token`, `state`, `status`, `holder`, `reserved_for`, `kind`. The state's `quiet_after`, or the plane's. |
+| Out | `quiet_marks`: `holder`, `token`, `since`. The payload `holder`, `since`. |
+
+## Holder comes back
+
+**Trigger**
+
+Event-initiated: a holder made contact after a quiet mark was set. It runs at the next tick of the clock of [Serve](#serve), not in the contacting call.
+
+**Steps**
+
+1. Find each quiet mark whose holder's last contact is later than the mark's `since`.
+2. For each mark, in its own transaction: read the token under its lock, and delete the mark.
+3. Skip the token when it is not active, or when its task is no longer claimed, waiting or reserved for that holder.
+4. Fire `holder_back` as an own event of Stateous, as in [Holder goes quiet](#holder-goes-quiet).
+
+**Actors**
+
+- Human: none.
+- AI: none.
+- System: the clock, the control plane, the database.
+
+**Events**
+
+| On | Emitted |
+|---|---|
+| a transition takes it | Ledger: `event_accepted` for `holder_back`, with `{"holder", "quiet_since"}`, and the move. |
+| no transition, or no guard matches | Ledger: `event_dropped`. The token stays. |
+| another holder has the task now | Nothing. The mark is deleted. |
+
+**Data**
+
+| | Fields |
+|---|---|
+| In | `quiet_marks`: `holder`, `token`, `since`. `holders.last_contact`. |
+| Out | `quiet_marks` (the row is deleted). The payload `holder`, `quiet_since`. |
 
 ## Pause and resume
 

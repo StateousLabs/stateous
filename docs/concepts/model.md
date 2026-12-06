@@ -76,6 +76,10 @@ The data of one event, for example the numbers of tests that passed and failed. 
 
 Who holds a task: the supervisor's name, or what your `holder_of` returns. Only the holder can report on the task. See [Holders](holders.md).
 
+### presence
+
+Whether a holder is still there. Its **contact** is the time of its last call. After `quiet_after` with no contact, the token gets `holder_quiet`. When the holder returns, it gets `holder_back`. See [Holders](holders.md#presence-is-the-holder-still-there).
+
 ### visit
 
 One stay of a token in one state. The first time that a token enters a state is visit 1, the next time is visit 2. A routine reads it as `ctx.visit`. The history shows it, for example `entered coding (visit 2)`.

@@ -22,7 +22,7 @@ REQUIRED = ("stateous", "workflow", "states", "events", "transitions", "schemas"
 CHILD_REQUIRED = ("states", "events", "transitions")
 """The keys of each child workflow's body."""
 
-OPERATIONAL = ("timeout", "retries", "run_limit")
+OPERATIONAL = ("timeout", "retries", "run_limit", "quiet_after")
 """A state's settings that change how its work is done, not where a token can go.
 They are not part of `structure`."""
 
@@ -37,9 +37,9 @@ def checksum(document: dict[str, Any]) -> str:
 
 
 def structure(document: dict[str, Any]) -> str:
-    """The same hash, of the document without each state's timeout, retries and run_limit, in
-    the main workflow and in each child workflow. Two graph files with equal
-    structure differ only in operational settings."""
+    """The same hash, of the document without each state's timeout, retries, run_limit and
+    quiet_after, in the main workflow and in each child workflow. Two graph files with
+    equal structure differ only in operational settings."""
     shape = {**document, "states": _shape(document.get("states", {}))}
     children = cast("dict[str, dict[str, Any]]", document.get("workflows", {}))
     if children:
@@ -167,6 +167,9 @@ def _refuse_bad_states(states: Any, workflows: set[str], workflow: str) -> None:
         run_limit = settings.get("run_limit")
         if run_limit is not None and (problem := duration_problem(run_limit)):
             raise GraphFileError(f"the graph file's state {name!r}: run_limit: {problem}")
+        quiet_after = settings.get("quiet_after")
+        if quiet_after is not None and (problem := duration_problem(quiet_after)):
+            raise GraphFileError(f"the graph file's state {name!r}: quiet_after: {problem}")
         if run_limit is not None and "parallel" in settings:
             raise GraphFileError(
                 f"the graph file's state {name!r}: run_limit is for a state with a routine"

@@ -78,6 +78,40 @@ The default is `on_silence="retry"`: an ended lease is a failed attempt, as in 0
 
 A state with `on_silence="wait"` needs a transition on `holder_lost`, as a state with `same_holder_of` does.
 
+### Presence: is the holder still there?
+
+A holder can go away for hours: a laptop closes, a person leaves. Stateous tells the workflow, so that a transition can react.
+
+**Contact** is the time of the holder's last call. Any claim counts, also one that gets no task. So do a heartbeat, a report, a note and a memory write. A call that is refused changes nothing, its contact included.
+
+There is one contact for each holder, in all scopes. A claim in scope `a` is contact in scope `b` too.
+
+**`holder_quiet`.** The token gets `holder_quiet` when its holder made no contact for `quiet_after`. The payload is `{"holder": ..., "since": ...}`. `since` is the last contact, as ISO 8601 with `Z`.
+
+- Set `quiet_after` on a state: `flow.state("review", quiet_after="5m")`. Else the plane's `quiet_after` holds. It is `"15m"` unless `ControlPlane(..., quiet_after=...)` sets another.
+- It looks at tasks that are claimed, waiting or reserved. A queued task has no holder.
+- The clock checks at each tick. A holder gets one `holder_quiet` for each token in each absence.
+- A token with no transition on `holder_quiet`, or whose guards all miss, records `event_dropped`. The token stays.
+
+A claimed task under the default `on_silence="retry"` cannot be quiet. A heartbeat is contact, and a lease that ends queues the task again.
+
+**`holder_back`.** After a `holder_quiet`, the holder makes contact again. At the clock's next tick, each token that was told gets `holder_back`, with `{"holder": ..., "quiet_since": ...}`. The call itself fires nothing.
+
+- It goes only to a token that was told `holder_quiet`, and only while that holder still has the token's task.
+- If another holder has the task now, nothing fires. The control plane forgets the mark.
+- Tasks that collect an event never raise `holder_quiet` or `holder_back`.
+
+**`Holder`.** `plane.holder(holder, scope=None, caller=None)` answers a frozen `Holder`:
+
+| Field | Meaning |
+|---|---|
+| `holder` | The holder's id. |
+| `last_contact` | The one contact over all scopes, or `None` if there was none. |
+| `quiet` | `True` when a listed task is past its state's `quiet_after`, or the plane's. |
+| `tasks` | A list of `TaskRef`: `task`, `token`, `state`, `status` (`claimed`, `waiting` or `reserved`) and `attempt`. |
+
+A scope limits who may read the holder, and which tasks are listed. The authorizer checks `read` with the scope's labels. An unknown holder has no contact, is not quiet and has no tasks. HTTP: `GET /holders/{id}`. Python client: `Client.holder`.
+
 ### Tasks-only routes
 
 `create_app(plane, routes="tasks")` serves only the routes of a supervisor: claim, heartbeat, report, note, memory and health. Every other route answers 404 `not_found`. Use it for the port that supervisors reach.
@@ -106,11 +140,13 @@ assert plane.get("T-1").holder == "user-u42"
 - Without `holder_of`, a task is held by the supervisor name, as in 0.6.
 - A reserved task is never granted to another holder.
 - Under `on_silence="wait"`, silence adds no failure.
+- A holder is told `holder_quiet` once for each token in each absence, and `holder_back` only after it.
 - Not guaranteed: that two holders are different people. Your `holder_of` decides that.
 
 ## See also
 
 - [Tasks and routines](tasks-and-routines.md): the claim, the lease and the report.
+- [Timers and timeouts](timers.md): the clock that fires `holder_quiet` and `holder_back`.
 - [Tenancy](tenancy.md): the caller that `holder_of` gets.
 - [Run supervisors](../how-to/run-supervisors.md): holders of supervisors.
 - [Limits](../reference/limits.md): the size of a holder.
