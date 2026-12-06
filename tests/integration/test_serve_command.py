@@ -214,6 +214,7 @@ WORK: dict[str, Any] = {
     "transitions": [
         {"from": "__start__", "to": "work"},
         {"from": "work", "to": "__end__", "on": "done"},
+        {"from": "work", "to": "work", "on": "holder_lost"},
     ],
     "schemas": {},
 }
@@ -224,10 +225,37 @@ def write_app(tmp_path: Path, document: dict[str, Any] = WORK) -> None:
     (tmp_path / "app.py").write_text(source, encoding="utf-8")
 
 
-def start_app(tmp_path: Path, port: int, *extra: str) -> subprocess.Popen[str]:
+SERVE_APP = """
+import json
+
+from stateous import ControlPlane, Serve
+
+DOCUMENT = json.loads({document!r})
+
+
+def authorize(caller, action, labels, target):
+    return action != "release" or caller == target.holder
+
+
+def plane():
+    control = ControlPlane(
+        DOCUMENT, database={database!r}, migrate=True, authorize=authorize
+    )
+    return Serve(control, caller=lambda request: request.headers.get("x-device"), routes={routes!r})
+"""
+
+
+def write_serve_app(tmp_path: Path, routes: str) -> None:
+    source = SERVE_APP.format(document=json.dumps(WORK), database=database(tmp_path), routes=routes)
+    (tmp_path / "serveapp.py").write_text(source, encoding="utf-8")
+
+
+def start_app(
+    tmp_path: Path, port: int, *extra: str, app: str = "app:plane"
+) -> subprocess.Popen[str]:
     """`stateous serve --app app:plane` with `tmp_path` as the working directory."""
     command = [
-        sys.executable, "-m", "stateous", "serve", "--app", "app:plane",
+        sys.executable, "-m", "stateous", "serve", "--app", app,
         "--listen", f"127.0.0.1:{port}", *extra,
     ]  # fmt: skip
     return subprocess.Popen(
@@ -326,7 +354,7 @@ def test_serve_app_that_does_not_return_a_controlplane_is_refused(
     result = runner.invoke(app, ["serve", "--app", "wrongreturn:plane", "--listen", "127.0.0.1:0"])
 
     assert result.exit_code == 1
-    assert "plane() must return a ControlPlane, not int" in result.output
+    assert "plane() must return a ControlPlane or a Serve, not int" in result.output
     assert "Traceback" not in result.output
     assert len(result.output.strip().splitlines()) == 1
 
@@ -352,3 +380,64 @@ def test_serve_app_with_supervise_runs_the_folder(tmp_path: Path) -> None:
         assert process.wait(timeout=30) == 0, text_of(log)
 
     assert "Traceback" not in text_of(log)
+
+
+def stopped(process: subprocess.Popen[str]) -> str:
+    process.send_signal(STOP)
+    _, err = process.communicate(timeout=30)
+    assert process.returncode == 0, err
+    return err
+
+
+def test_serve_app_with_a_serve_names_the_caller_of_each_request(tmp_path: Path) -> None:
+    write_serve_app(tmp_path, "all")
+    port = free()
+    process = start_app(tmp_path, port, app="serveapp:plane")
+    try:
+        wait_for_health(f"http://127.0.0.1:{port}", process)
+        with httpx2.Client(base_url=f"http://127.0.0.1:{port}", timeout=5) as http:
+            assert http.post("/tokens", json={"token": "T-1", "context": {}}).status_code == 201
+            claim = {"supervisor": "m1", "states": ["work"]}
+            assert http.post("/tasks/claim", json=claim).status_code == 200
+            other = http.post("/tokens/T-1/release", json={}, headers={"x-device": "m2"})
+            nobody = http.post("/tokens/T-1/release", json={})
+            owner = http.post("/tokens/T-1/release", json={}, headers={"x-device": "m1"})
+        stopped(process)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+
+    assert (other.status_code, nobody.status_code, owner.status_code) == (403, 403, 200)
+
+
+def test_serve_app_with_a_serve_of_tasks_routes_serves_no_other_route(tmp_path: Path) -> None:
+    write_serve_app(tmp_path, "tasks")
+    port = free()
+    process = start_app(tmp_path, port, app="serveapp:plane")
+    try:
+        wait_for_health(f"http://127.0.0.1:{port}", process)
+        with httpx2.Client(base_url=f"http://127.0.0.1:{port}", timeout=5) as http:
+            started_token = http.post("/tokens", json={"token": "T-1", "context": {}})
+            claim = http.post("/tasks/claim", json={"supervisor": "m1", "states": ["work"]})
+        stopped(process)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+
+    assert started_token.status_code in (404, 405)
+    assert claim.status_code == 204
+
+
+def test_serve_app_that_returns_a_wrong_type_names_both_accepted_types(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "wrongtype.py").write_text("def plane():\n    return {}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    result = runner.invoke(app, ["serve", "--app", "wrongtype:plane", "--listen", "127.0.0.1:0"])
+
+    assert result.exit_code == 1
+    assert "must return a ControlPlane or a Serve, not dict" in result.output

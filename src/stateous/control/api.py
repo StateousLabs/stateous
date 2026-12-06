@@ -13,6 +13,7 @@ import asyncio
 import functools
 import json
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, cast
 
@@ -175,6 +176,21 @@ class Served(Protocol):
     def set_memory(
         self, task: int, key: str, value: Any, *, supervisor: str, attempt: int | None = None
     ) -> None: ...
+
+
+@dataclass(frozen=True)
+class Serve:
+    """What an `--app` function of `stateous serve` returns, to name the caller of each
+    HTTP request or to serve only the supervisor routes. These are the `caller` and
+    `routes` options of `create_app`. Without a `caller`, each request reaches the
+    authorizer as `None`."""
+
+    plane: ControlPlane
+    """The control plane to serve."""
+    caller: Callable[[Request], object] | None = None
+    """Gives the caller of a request to the authorizer, for example from a header."""
+    routes: Literal["all", "tasks"] = "all"
+    """`"all"`, or `"tasks"` for the routes of a supervisor only."""
 
 
 def create_app(

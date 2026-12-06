@@ -21,6 +21,7 @@ from stateous.model.workflow import END, START, Workflow
 
 if TYPE_CHECKING:
     from stateous.control.access import Target
+    from stateous.control.api import Serve
     from stateous.control.capacity import Limit
     from stateous.control.engine import Fired, HistoryEntry, Purged, Token
     from stateous.control.errors import (
@@ -67,6 +68,7 @@ _LAZY: dict[str, str] = {
     "supervise": "stateous.supervisor.run",
     "Holder": "stateous.control.views",
     "Limit": "stateous.control.capacity",
+    "Serve": "stateous.control.api",
     "Target": "stateous.control.access",
     "TaskRef": "stateous.control.views",
     "ReleaseAll": "stateous.control.views",
@@ -152,6 +154,7 @@ __all__ = [
     "ReleaseAll",
     "SchemaNotReady",
     "ScopeConflict",
+    "Serve",
     "StateRef",
     "Target",
     "TaskNotFound",

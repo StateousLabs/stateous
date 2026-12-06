@@ -95,7 +95,7 @@ It opens the database, makes or updates its tables, then starts the HTTP API and
 
 An address that other computers can reach gives a warning, because the API has no authentication.
 
-With `--app`, your function builds the control plane. It sets the database, the namespace, the graph and the options: `authorize`, `holder_of`, `capacity` and `quiet_after`. `serve` calls `function()` with no arguments. It must return a `ControlPlane`. `--app` cannot be used with `GRAPH`, `--db` or `--namespace`. `--listen` and `--supervise` work as before. `serve` closes the control plane when it stops.
+With `--app`, your function builds the control plane. It sets the database, the namespace, the graph and the options: `authorize`, `holder_of`, `capacity` and `quiet_after`. `serve` calls `function()` with no arguments. It must return a `ControlPlane`, or a `Serve`. A `Serve(plane, caller=, routes=)` names the caller of each HTTP request, and can serve only the routes of a supervisor. Without a `caller`, every HTTP request reaches the authorizer as `None`, the service. The function name may be dotted, for example `app:obj.make`. `--app` cannot be used with `GRAPH`, `--db` or `--namespace`. `--listen` and `--supervise` work as before. `serve` closes the control plane when it stops.
 
 The module is imported with the current folder first on `sys.path`. So `cd` into its folder and write `--app app:plane`. A module that imports other modules of the folder needs no more setup.
 
@@ -105,7 +105,7 @@ The module is imported with the current folder first on `sys.path`. So `cd` into
 - The graph has a different structure, and the database has active or paused tokens of the old structure.
 - The graph file, the database URL or the address is not correct, or the port is in use.
 - With `--app`: the reference is not `module:function`, or the module or the function is missing.
-- With `--app`: the import or the function raises an error, or the function does not return a `ControlPlane`.
+- With `--app`: the import or the function raises an error, or the function returns neither a `ControlPlane` nor a `Serve`.
 
 If another control plane takes the database later, `serve` stops with the exit code 1. Ctrl-C stops it, and it prints `stopped`.
 

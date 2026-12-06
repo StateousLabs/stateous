@@ -156,7 +156,7 @@ def test_an_app_function_that_returns_another_type_is_refused(folder: Path) -> N
     (folder / "returns_none.py").write_text("def plane():\n    pass\n", encoding="utf-8")
 
     assert refused("returns_none:plane") == (
-        "--app returns_none:plane: plane() must return a ControlPlane, not NoneType"
+        "--app returns_none:plane: plane() must return a ControlPlane or a Serve, not NoneType"
     )
 
 
@@ -170,3 +170,18 @@ def test_a_refused_app_leaves_its_port_free(folder: Path) -> None:
         serving.prepare_serve_app("returns_text:plane", f"127.0.0.1:{port}")
 
     serving.bound("127.0.0.1", port).close()
+
+
+def test_an_app_function_that_returns_a_serve_is_accepted(folder: Path) -> None:
+    (folder / "returns_serve.py").write_text(
+        "from stateous import ControlPlane, Serve\n"
+        "DOC = {'stateous': 1, 'workflow': 'w', 'states': {'a': {'emits': ['d']}},"
+        " 'events': {'d': {}}, 'transitions': [{'from': '__start__', 'to': 'a'},"
+        " {'from': 'a', 'to': '__end__', 'on': 'd'}], 'schemas': {}}\n"
+        "def plane():\n"
+        "    return Serve(ControlPlane(DOC, database='sqlite://', migrate=True), routes='tasks')\n",
+        encoding="utf-8",
+    )
+
+    ready = serving.prepare_serve_app("returns_serve:plane", "127.0.0.1:0")
+    ready.close()

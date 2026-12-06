@@ -108,7 +108,7 @@ Then `cd` into the folder of `app.py` and run:
 stateous serve --app app:plane
 ```
 
-`serve` runs the API and the clock for you, and closes the control plane when it stops. Do not use `--db`, `--namespace` or a graph file with `--app`. `--listen` and `--supervise` work as before.
+`serve` runs the API and the clock for you, and closes the control plane when it stops. To name the caller of each request, return `Serve(plane, caller=...)` instead. Without a `caller`, every HTTP request reaches the authorizer as `None`, the service. Do not use `--db`, `--namespace` or a graph file with `--app`. `--listen` and `--supervise` work as before.
 
 ## 5. Run more than one workflow
 

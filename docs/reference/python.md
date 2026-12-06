@@ -187,6 +187,10 @@ A four-parameter authorizer gets a `Target`. It names the token, its state, the 
 
 ::: stateous.Limit
 
+`Serve` is what the function of `stateous serve --app` may return, instead of a `ControlPlane`. Without a `caller`, every HTTP request reaches the authorizer as `None`, the service.
+
+::: stateous.Serve
+
 ::: stateous.control.capacity.Capacity
 
 ::: stateous.NoticesOff

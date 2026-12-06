@@ -33,7 +33,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from stateous.control.api import create_app, refusal
+from stateous.control.api import Serve, create_app, refusal
 from stateous.control.clock import LOST, Clock
 from stateous.control.errors import GraphConflict
 from stateous.control.graph import Graph
@@ -196,7 +196,7 @@ def prepare_serve(graph: Path, db: str, listen: str, *, namespace: str | None = 
 
 def prepare_serve_app(app: str, listen: str) -> Serving:
     """As `prepare_serve`, for `--app module:function`: `--listen`, the reference, the
-    port, then the call of the function, which returns the `ControlPlane` (it sets the
+    port, then the call of the function, which returns the `ControlPlane` or a `Serve` (it sets the
     database, the namespace and the options). The module is imported with the working
     directory first on `sys.path`. Each refusal is a `ServeRefused` with one sentence,
     and leaves no port and no database open. `serve` closes the plane when it stops."""
@@ -204,20 +204,24 @@ def prepare_serve_app(app: str, listen: str) -> Serving:
     module, function = _reference(app)
     listener = _listen(host, port)
     try:
-        plane = _call(app, module, function)
+        serve = _call(app, module, function)
     except BaseException:
         listener.close()
         raise
-    return _serving(plane, listener, host)
+    return _serving(serve.plane, listener, host, serve)
 
 
-def _serving(plane: ControlPlane, listener: socket.socket, host: str) -> Serving:
+def _serving(
+    plane: ControlPlane, listener: socket.socket, host: str, serve: Serve | None = None
+) -> Serving:
     """The `Serving` of an open plane and a bound listener. A failure closes both."""
     try:
         if (warning := listen_warning(host)) is not None:
             typer.echo(warning, err=True)
         waiting = WaitingClaims()
-        app = ClockedApp(create_app(plane, waiting=waiting), plane.clock)
+        serve = serve or Serve(plane)
+        api = create_app(plane, waiting=waiting, caller=serve.caller, routes=serve.routes)
+        app = ClockedApp(api, plane.clock)
         config = uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=SHUTDOWN_WITHIN)
         url = _url(host, listener)
     except BaseException:
@@ -247,8 +251,9 @@ def _reference(app: str) -> tuple[str, str]:
     return module, function
 
 
-def _call(app: str, module: str, function: str) -> ControlPlane:
-    """Import the module, call the function and check that it returns a `ControlPlane`."""
+def _call(app: str, module: str, function: str) -> Serve:
+    """Import the module, call the function and check that it returns a `ControlPlane`
+    or a `Serve`."""
     cwd = str(Path.cwd())
     if not sys.path or sys.path[0] != cwd:
         sys.path.insert(0, cwd)
@@ -283,13 +288,16 @@ def _call(app: str, module: str, function: str) -> ControlPlane:
         raise ServeRefused(
             f"--app {app}: {function}() failed: {type(error).__name__}: {one_line(error)}"
         ) from None
-    if not isinstance(plane, ControlPlane):
-        if inspect.iscoroutine(plane):
-            plane.close()
-        raise ServeRefused(
-            f"--app {app}: {function}() must return a ControlPlane, not {type(plane).__name__}"
-        )
-    return plane
+    if isinstance(plane, ControlPlane):
+        return Serve(plane)
+    if isinstance(plane, Serve):
+        return plane
+    if inspect.iscoroutine(plane):
+        plane.close()
+    raise ServeRefused(
+        f"--app {app}: {function}() must return a ControlPlane or a Serve, "
+        f"not {type(plane).__name__}"
+    )
 
 
 class GracefulServer(uvicorn.Server):
