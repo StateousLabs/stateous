@@ -52,7 +52,7 @@ Each held event gets an arrival number. The history shows `done held while pause
 On resume, the held events apply in the order of arrival. Each one applies as if it came now:
 
 - A held event that still fits moves the token. A held outcome also applies its context changes and timers. A timer counts from the resume.
-- A held event that no longer fits is dropped and recorded: `dropped on resume`, with the reason.
+- A held event that no longer fits is dropped and recorded: `dropped on resume`, with the reason. If the state has no transition on it, and the workflow collects it, the collector takes it instead.
 - A held outcome of a task applies only if the token is still in the same visit of that state. If not, none of its changes apply.
 
 ### Held Stateous events

@@ -518,8 +518,11 @@ class Engine:
             reason = "the token left the state it came from"
             tx.append(row.token, "event_dropped", event=event, reason=reason)
             return
-        if event in OWN_EVENTS and self._collectable(graph, row, event):
-            self._collect(tx, row, event, payload, key=None)
+        if held.origin is None and self._collectable(graph, row, event):
+            # An event from outside or Stateous's own, with no transition now: the collector's.
+            self._collect(
+                tx, row, event, payload, key=None
+            )  # the deferred entry holds the key (unique per token)
             return
         context = {**row.context, **held.context}
         # Each held change was checked when it arrived.

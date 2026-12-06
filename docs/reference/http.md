@@ -181,7 +181,7 @@ If no task is queued, the answer is `204`. Else the answer is the grant:
 }
 ```
 
-A collector task has `"kind": "collect"`, the collected `"event"` and its `"payload"`. Its `state` is the claim name `@event:<name>`, and its `memory` is `{}`. A state task has `"kind": "state"`, and the answer leaves `event` and `payload` out. See [The event collector](../concepts/collector.md).
+A collector task has `"kind": "collect"`, the collected `"event"` and its `"payload"`. Its `state` is the claim name `@event:<name>`, and its `memory` is `{}`. A state task's answer leaves `kind`, `event` and `payload` out; a client reads a missing `kind` as `state`. See [The event collector](../concepts/collector.md).
 
 `reserved` is `true` when the task was reserved for the claim's holder before the claim (`same_holder_of`). It is always in the answer. A client that reads a grant without it takes `false`.
 

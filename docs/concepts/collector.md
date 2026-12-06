@@ -34,6 +34,7 @@ flow.collect("holder_quiet", retries=2)
 - The task has the kind `collect`, the event, its payload, and the token's state and visit at that moment.
 - A collected event never changes the token's state, its visit, its timers or its state task.
 - A repeated idempotency key makes no second task.
+- A held event follows the same boundary on resume. If the state then has no transition on it, it goes to the collector, when the workflow declares one.
 - A paused token records the event at once. Its collector task is not claimable until the resume. The resume tells the supervisors again.
 - A token that ends cancels its collector tasks. A token that only leaves the state keeps them.
 

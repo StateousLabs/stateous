@@ -46,13 +46,14 @@ def document(
         "workflow": "w",
         "states": {
             "work": {"emits": ["done"]},
-            "review": {"emits": ["approved"]},
+            "review": {"emits": ["approved", "go"]},
             "gated": {"emits": ["opened"]},
             "limited": limited,
         },
         "events": {
             "done": {},
             "approved": {},
+            "go": {},
             "opened": {},
             "finished": {},
             "answer_noted": {"payload": "Note", "collect": True, "retries": retries},
@@ -63,6 +64,7 @@ def document(
             {"from": "work", "to": "review", "on": "done"},
             {"from": "work", "to": "__end__", "on": "error"},
             {"from": "review", "to": "__end__", "on": "approved"},
+            {"from": "review", "to": "work", "on": "go"},
             {"from": "review", "to": "__end__", "on": "answer_noted"},
             {"from": "gated", "to": "__end__", "on": "opened"},
             {"from": "gated", "to": "__end__", "on": "answer_noted", "when": "payload.n == 2"},
@@ -448,3 +450,39 @@ def test_claiming_a_collector_task_starts_no_run_limit_and_its_lease_end_is_not_
 
     assert "task_silent" not in kinds(engine, "T-1")
     assert "collect_failed" in kinds(engine, "T-1")
+
+
+def test_a_held_event_with_no_transition_on_resume_goes_to_the_collector() -> None:
+    engine, _ = started(start="review")
+    engine.pause("T-1")
+    engine.fire("T-1", "go", None)  # held: review takes it
+    engine.fire("T-1", "answer_noted", NOTE, key="k9")  # held: review takes it too
+    assert not collected(engine)
+
+    engine.resume("T-1")
+
+    assert engine.get("T-1").state == "work"
+    (entry,) = collected(engine)
+    assert entry.data == {"event": "answer_noted", "payload": NOTE, "state": "work"}
+    assert engine.fire("T-1", "answer_noted", NOTE, key="k9").duplicate
+    assert not [e for e in engine.history("T-1") if e.kind == "event_dropped"]
+    assert claim_collector(engine).payload == NOTE
+
+
+def test_a_collector_done_report_at_a_paused_token_applies_at_once() -> None:
+    engine, _ = started()
+    engine.fire("T-1", "answer_noted", NOTE)
+    grant = claim_collector(engine)
+    engine.pause("T-1")
+
+    engine.report(
+        grant.task,
+        Outcome(kind="done", context={"seen": 1}, schedules=(Schedule("done", None, "10m"),)),
+        supervisor="h1",
+    )
+
+    token = engine.get("T-1")
+    assert token.status == "paused"
+    assert token.context == {"seen": 1}
+    assert [e.data["event"] for e in engine.history("T-1") if e.kind == "timer_set"] == ["done"]
+    assert not [e for e in engine.history("T-1") if e.kind == "event_deferred"]
