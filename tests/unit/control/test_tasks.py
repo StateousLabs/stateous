@@ -62,7 +62,13 @@ def test_a_claim_hands_out_the_task_with_what_the_routine_needs() -> None:
     claim = engine.history("T-1")[-1]
     assert (claim.kind, claim.data) == (
         "task_claimed",
-        {"task": grant.task, "supervisor": "box-1", "holder": "box-1", "attempt": 1},
+        {
+            "task": grant.task,
+            "supervisor": "box-1",
+            "holder": "box-1",
+            "attempt": 1,
+            "reserved": False,
+        },
     )
 
 

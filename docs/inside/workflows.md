@@ -203,7 +203,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 
 | On | Emitted |
 |---|---|
-| a task | Ledger: `task_claimed` (`task`, `supervisor`, `holder`, `attempt`). HTTP 200 with the grant. Log: `task 2: testing of TICKET-1, attempt 1`. |
+| a task | Ledger: `task_claimed` (`task`, `supervisor`, `holder`, `attempt`, `reserved`). HTTP 200 with the grant. Log: `task 2: testing of TICKET-1, attempt 1`. |
 | no task | The control plane waits up to `wait` seconds for a ready task, then claims again. HTTP 204 if there is still none. The supervisor claims again. |
 | the same request again | HTTP 200 with the same grant. No new ledger entry. |
 | a bad body | HTTP 422, `invalid_argument` or `invalid_body`, for example for a supervisor name of more than 256 characters. Log: `the control plane refused a claim: ...`. |

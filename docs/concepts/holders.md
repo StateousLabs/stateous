@@ -20,7 +20,7 @@ The **holder of a call** is a string. The control plane works it out from the ca
 - `holder_of` runs just before the call's transaction. So a bad value changes nothing.
 - `ControlPlane.holder_for(supervisor, caller=...)` gives the holder that a call would get.
 
-**What is recorded.** The claim stores the holder and the time of the claim on the task. The ledger entry `task_claimed` has the field `holder`.
+**What is recorded.** The claim stores the holder and the time of the claim on the task. The ledger entry `task_claimed` has the fields `holder` and `reserved`. `reserved` says whether the task was reserved for the holder before the claim. A repeated claim gets the same `reserved` again.
 
 A heartbeat, a report, a note and a memory write each get their holder in the same way. The control plane compares it with the recorded holder only. The supervisor's name is kept as information.
 

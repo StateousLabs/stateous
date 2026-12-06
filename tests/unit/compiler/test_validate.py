@@ -510,10 +510,11 @@ def test_holder_lost_that_can_loop_through_same_holder_of_states_is_refused(shap
         flow.transition(check, review_, on="holder_lost")
         expected = "review -> check -> review"
 
-    assert (
-        f"state 'review': its holder_lost transitions can loop back through same_holder_of "
-        f"states: {expected}"
-    ) in refused(flow)
+    problems = [line.strip() for line in refused(flow).splitlines() if "can loop back" in line]
+    assert problems == [
+        f"- state 'review': its holder_lost transitions can loop back through "
+        f"same_holder_of states: {expected}"
+    ]
 
 
 def test_holder_lost_through_a_state_without_same_holder_of_is_not_a_loop() -> None:

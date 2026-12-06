@@ -774,6 +774,7 @@ class Engine:
             tx.append(
                 task.token, "task_claimed",
                 task=task.id, supervisor=supervisor, holder=claimer, attempt=task.attempt,
+                reserved=reserved,
             )  # fmt: skip
             return self._grant(tx, task, reserved=reserved)
 
@@ -805,7 +806,17 @@ class Engine:
         if row is None or any(row.labels.get(key) != value for key, value in wanted.items()):
             raise _OtherLabels
         task.lease_until = tx.now + self.lease
-        return self._grant(tx, task)
+        first = next(
+            (
+                e
+                for e in reversed(tx.entries(task.token))
+                if e.kind == "task_claimed"
+                and e.data.get("task") == task.id
+                and e.data.get("attempt") == task.attempt
+            ),
+            None,
+        )
+        return self._grant(tx, task, reserved=bool(first and first.data.get("reserved")))
 
     @_retried
     def known_start_key(self, digest: str, key: str) -> bool:

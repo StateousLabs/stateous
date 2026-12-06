@@ -1,5 +1,6 @@
 """Holders: who holds a task, as `holder_of` or the supervisor name gives it."""
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from stateous import ControlPlane
 from stateous.control.access import HolderOf
 from stateous.control.engine import Engine
 from stateous.control.errors import InvalidArgument, TaskNotHeld
+from stateous.control.waiting import WaitingClaims
 from stateous.model.graph_file import checksum, structure
 from stateous.model.wire import Outcome
 
@@ -158,7 +160,7 @@ def review_document() -> dict[str, Any]:
         "workflow": "w",
         "states": {
             "work": {"timeout": "1h", "retries": 1, "emits": ["done"]},
-            "review": {"emits": ["approved"], "same_holder_of": "work"},
+            "review": {"timeout": "3h", "emits": ["approved"], "same_holder_of": "work"},
         },
         "events": {"done": {}, "approved": {}},
         "transitions": [
@@ -187,6 +189,7 @@ def test_a_reserved_task_is_never_granted_to_another_holder() -> None:
     engine = new_engine(review_document())
     reviewing(engine, "T-1", "h1")
 
+    assert engine.get("T-1").holder == "h1"  # reserved: the holder it is reserved for
     assert engine.claim("h2", ["review"]) is None
     grant = engine.claim("h1", ["review"])
     assert grant is not None
@@ -289,7 +292,7 @@ def test_a_reserved_task_is_cancelled_when_the_token_leaves_the_state() -> None:
         assert row.status == "cancelled"
 
 
-def test_a_failed_token_cancels_its_reserved_task() -> None:
+def test_a_cancelled_token_cancels_its_reserved_task() -> None:
     engine = new_engine(review_document())
     reviewing(engine, "T-1", "h1")
 
@@ -297,6 +300,34 @@ def test_a_failed_token_cancels_its_reserved_task() -> None:
 
     assert engine.claim("h1", ["review"]) is None
     assert "task_cancelled" in [e.kind for e in engine.history("T-1")]
+
+
+def test_a_token_that_fails_cancels_its_reserved_task() -> None:
+    clock = Clock()
+    engine = new_engine(review_document(), clock=clock)
+    reviewing(engine, "T-1", "h1")
+    clock.advance(hours=4)  # review times out, and nothing takes `timeout` there
+
+    engine.tick()
+
+    assert engine.get("T-1").status == "failed"
+    assert engine.claim("h1", ["review"]) is None
+    assert "task_cancelled" in [e.kind for e in engine.history("T-1")]
+
+
+def test_a_reserved_claim_repeated_with_the_same_request_gets_reserved_again() -> None:
+    engine = new_engine(review_document())
+    reviewing(engine, "T-1", "h1")
+
+    first = engine.claim("h1", ["review"], request="r1")
+    again = engine.claim("h1", ["review"], request="r1")
+
+    assert first is not None and again is not None
+    assert first.reserved is True
+    assert again == first
+    claimed = [e for e in engine.history("T-1") if e.kind == "task_claimed"]
+    assert claimed[-1].data["reserved"] is True
+    assert claimed[0].data["reserved"] is False
 
 
 def test_a_paused_token_with_a_reserved_task_readies_it_for_its_holder_on_resume() -> None:
@@ -324,6 +355,27 @@ def test_a_paused_token_with_a_reserved_task_readies_it_for_its_holder_on_resume
         assert two == ["review"]  # a 2-argument callback hears reserved tasks too
         assert plane.claim("h2", ["review"]) is None
         assert plane.claim("h1", ["review"]) is not None
+
+
+def test_a_waiting_claim_of_the_holder_wakes_when_a_paused_reserved_task_resumes() -> None:
+    with ControlPlane(review_document(), database="sqlite://", migrate=True, now=Clock()) as plane:
+        waiting = WaitingClaims(lambda hear: plane.on_task_ready(hear, reserved=True))
+        plane.start("T-1", {})
+        grant = plane.claim("h1", ["work"])
+        assert grant is not None
+        plane.report(grant.task, DONE, supervisor="h1")
+        plane.pause("T-1")
+
+        async def main() -> tuple[bool, bool]:
+            with (
+                waiting.waiting(["review"], holder="h1") as mine,
+                waiting.waiting(["review"], holder="h2") as other,
+            ):
+                plane.resume("T-1")
+                await asyncio.sleep(0.1)
+                return mine.is_set(), other.is_set()
+
+        assert asyncio.run(main()) == (True, False)
 
 
 def test_an_open_task_is_readied_with_no_holder() -> None:

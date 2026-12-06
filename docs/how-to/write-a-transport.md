@@ -56,7 +56,7 @@ async def reply_to(plane: ControlPlane, message: str) -> str:
     return json.dumps(reply.to_json())
 ```
 
-`answer` does not wait for work. To wake supervisors, use `plane.on_task_ready(callback)`: it tells you each state that has a task ready.
+`answer` does not wait for work. To wake supervisors, use `plane.on_task_ready(callback)`: it tells you each state that has a task ready. A task can be reserved for one holder: use `on_task_ready(callback, reserved=True)` to get its holder as a third argument. See [Transports](../concepts/transports.md).
 
 ## 3. Prove it with the test kit
 

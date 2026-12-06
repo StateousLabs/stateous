@@ -302,10 +302,12 @@ def _holder_lost_loops(flow: Workflow) -> Iterable[str]:
             and edge.target.name in bound
         ):
             after[edge.source.name].append(edge.target.name)
-    for first in flow.states:  # declaration order
-        if first not in bound:
-            continue
-        cycle = _cycle_back_to(first, after)
+    order = [name for name in flow.states if name in bound]  # declaration order
+    for index, first in enumerate(order):
+        # Only the states declared at or after `first`: each cycle is found once, from
+        # its earliest member.
+        later = set(order[index:])
+        cycle = _cycle_back_to(first, {n: [t for t in after[n] if t in later] for n in later})
         if cycle is not None:
             yield (
                 f"state {first!r}: its holder_lost transitions can loop back through "
