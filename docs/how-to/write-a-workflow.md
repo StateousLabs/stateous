@@ -49,6 +49,7 @@ In `flow.py`, make the workflow with `Workflow(name, context=Model)`. Then add t
 |---|---|
 | `Workflow(name, context=Model)` | A workflow. `context` is optional. |
 | `flow.state(name, timeout=None, retries=0)` | A state. After `timeout`, the token gets the event `timeout`. A failed task is tried again `retries` times, counted by failures. Then the token gets the event `error`. |
+| `flow.state(name, same_holder_of=state)` | A state whose task is reserved for the holder of the token's latest task of `state`. See [Holders](../concepts/holders.md). |
 | `flow.state(name, parallel=[wf, ...], join="all", inputs=[keys], timeout=None)` | A parallel state. See [Parallel and nested work](../concepts/parallel.md). |
 | `flow.event(name, payload=Model, into=None)` | An event. `payload` is optional. `into="key"` keeps the payload in the context, as `ctx["key"]`. The field must be in the context model. |
 | `flow.transition(source, target, on=event, when=None, otherwise=False)` | Where an event takes a token. |
@@ -109,7 +110,8 @@ To change a workflow that has live tokens, read [Change a workflow](change-a-wor
 - A name of a workflow, a state or an event has lower-case letters, digits, `_` and `-`. It starts with a letter and has 64 characters or fewer.
 - A duration is a whole number and one unit: `30s`, `10m`, `6h` or `2d`. The longest is `3650d`.
 - A transition from `START` has no `on=`. Nothing goes into `START`, and nothing leaves `END`.
-- `timeout`, `error` and `joined` are Stateous's own events. Use them by name, for example `on="timeout"`. You cannot declare them or fire them.
+- `timeout`, `error`, `joined`, `holder_quiet`, `holder_back`, `holder_lost` and `run_limit` are Stateous's own events. Use them by name, for example `on="timeout"`. You cannot declare them or fire them.
+- A `holder_lost` transition must not lead back into a `same_holder_of` state through other `same_holder_of` states.
 - If no transition takes `timeout` or `error`, the token fails.
 - `flow.py` has one workflow that no parallel state runs. Declare the child workflows of parallel states in the same file.
 
@@ -142,6 +144,9 @@ These are frequent errors, and what to do:
 | `has no transition into END` | Add a transition to `END`, so that a token can complete. |
 | `the guards ... can both be true` | Make the guards exclusive, or make one transition `otherwise=True`. |
 | `has guarded transitions and an unguarded one` | Mark the transition without a guard `otherwise=True`. |
+| `a path from START reaches it without passing 'Y' (same_holder_of)` | Make each path into the state pass the state `Y` that `same_holder_of` names. |
+| `add a transition on 'holder_lost'` | Give a state with `same_holder_of` a transition on `holder_lost`. |
+| `its holder_lost transitions can loop back through same_holder_of states` | Send `holder_lost` to a state without `same_holder_of`. |
 | `is not a duration` | Write a duration such as `30s`, `10m`, `6h` or `2d`. |
 | `does not import` | Correct the import in `flow.py` or `schemas.py`. |
 | `defines no Workflow at module level` | Make the workflow at the top level of `flow.py`. |

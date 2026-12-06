@@ -212,3 +212,53 @@ def test_a_state_of_a_graph_file_must_be_an_object(sdlc_document: dict[str, Any]
 
     with pytest.raises(GraphFileError, match="the graph file's state 'coding' is not an object"):
         load_graph(json.dumps(sdlc_document))
+
+
+def test_a_graph_file_whose_same_holder_of_names_its_own_state_is_refused() -> None:
+    document: dict[str, Any] = {
+        "stateous": 1,
+        "workflow": "w",
+        "states": {"review": {"emits": [], "same_holder_of": "review"}},
+        "events": {},
+        "transitions": [],
+        "schemas": {},
+    }
+
+    with pytest.raises(GraphFileError) as refused:
+        load_graph(json.dumps(document))
+
+    assert str(refused.value) == (
+        "the graph file's state 'review': same_holder_of must name another state of 'w' "
+        "with a routine"
+    )
+
+
+def test_a_graph_file_whose_same_holder_of_names_a_parallel_state_is_refused() -> None:
+    document = parallel_document()
+    fan = next(name for name, options in document["states"].items() if "parallel" in options)
+    document["states"]["late"] = {"emits": [], "same_holder_of": fan}
+
+    with pytest.raises(GraphFileError, match="same_holder_of must name another state"):
+        load_graph(json.dumps(document))
+
+
+@pytest.mark.parametrize("named", ["nowhere", 7])
+def test_a_graph_file_whose_same_holder_of_names_no_state_is_refused(named: object) -> None:
+    document = parallel_document()
+    document["states"]["late"] = {"emits": [], "same_holder_of": named}
+
+    with pytest.raises(GraphFileError, match="same_holder_of must name another state"):
+        load_graph(json.dumps(document))
+
+
+def test_a_graph_file_with_a_valid_same_holder_of_loads() -> None:
+    document: dict[str, Any] = {
+        "stateous": 1,
+        "workflow": "w",
+        "states": {"work": {"emits": []}, "review": {"emits": [], "same_holder_of": "work"}},
+        "events": {},
+        "transitions": [],
+        "schemas": {},
+    }
+
+    assert load_graph(json.dumps(document)) == document

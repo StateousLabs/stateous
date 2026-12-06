@@ -36,8 +36,19 @@ def test_a_grant_keys_are_its_field_names() -> None:
         "attempt": 1,
         "context": {"repo": "acme/api"},
         "memory": {"dev": "session-1"},
+        "reserved": False,
         "entered_by": {"name": "failed", "payload": {"passed": 3, "failed": 1}},
     }
+
+
+def test_a_grant_says_reserved_and_reads_a_missing_flag_as_false() -> None:
+    body = trip(GRANT.to_json())
+    del body["reserved"]
+    reserved = TaskGrant(7, "T-1", "review", 1, 1, {}, {}, entered_by=None, reserved=True)
+
+    assert TaskGrant.from_json(body).reserved is False
+    assert reserved.to_json()["reserved"] is True
+    assert TaskGrant.from_json(trip(reserved.to_json())) == reserved
 
 
 def test_none_fields_are_left_out() -> None:

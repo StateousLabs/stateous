@@ -33,7 +33,7 @@ from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, ParamSpec, TypeVar, cast
+from typing import Any, Literal, ParamSpec, TypeVar, cast, overload
 
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -211,12 +211,29 @@ class Engine:
         """The graph document of the main workflow."""
         return self.graph.document
 
+    @overload
     def on_task_ready(
-        self, callback: Callable[[str, Mapping[str, str]], None]
+        self, callback: Callable[[str, Mapping[str, str]], None], *, reserved: Literal[False] = ...
+    ) -> Callable[[], None]: ...
+
+    @overload
+    def on_task_ready(
+        self,
+        callback: Callable[[str, Mapping[str, str], str | None], None],
+        *,
+        reserved: Literal[True],
+    ) -> Callable[[], None]: ...
+
+    def on_task_ready(
+        self, callback: Callable[..., None], *, reserved: bool = False
     ) -> Callable[[], None]:
         """Call `callback(state, labels)` after each commit that makes a task of
-        `state` claimable. Returns the function that removes it."""
-        return self.store.on_ready(callback)
+        `state` claimable; with `reserved=True`, `callback(state, labels, reserved_for)`,
+        where `reserved_for` is the holder that only may claim the task (None: any
+        holder). Returns the function that removes it."""
+        if reserved:
+            return self.store.on_ready(callback)
+        return self.store.on_ready(lambda state, labels, _holder: callback(state, labels))
 
     def health(self) -> dict[str, Any]:
         """The workflow's name and its checksum."""
@@ -359,8 +376,17 @@ class Engine:
                 timer.due_at += tx.now - max(paused_at, timer.set_at)
             member.status = "active"
             tx.append(member.token, "resumed")
-            # its queued task, if it has one
-            tx.ready(_claim_name(member, member.state), member.labels, token=member.token)
+            # its queued or reserved task, if it has one
+            reserved_for = next(
+                (t.reserved_for for t in tx.open_tasks(member.token) if t.status == "reserved"),
+                None,
+            )
+            tx.ready(
+                _claim_name(member, member.state),
+                member.labels,
+                token=member.token,
+                reserved_for=reserved_for,
+            )
             held.extend((event, member) for event in _held_events(entries))
         for event, member in sorted(held, key=_arrival):
             self._replay(tx, member, event)
@@ -737,17 +763,19 @@ class Engine:
                         return grant
                 except _OtherLabels:
                     return None  # the request id is a claim of other labels: change nothing
-            task = tx.claim_task(supervisor, claimer, states, wanted) if states else None
+            claimed = tx.claim_task(supervisor, claimer, states, wanted) if states else None
+            task = None if claimed is None else claimed[0]
             if request is not None:
                 tx.remember_claim(supervisor, request, task)
-            if task is None:
+            if claimed is None:
                 return None
+            task, reserved = claimed
             task.lease_until = tx.now + self.lease
             tx.append(
                 task.token, "task_claimed",
                 task=task.id, supervisor=supervisor, holder=claimer, attempt=task.attempt,
             )  # fmt: skip
-            return self._grant(tx, task)
+            return self._grant(tx, task, reserved=reserved)
 
     def _repeat(
         self,
@@ -809,6 +837,19 @@ class Engine:
         wanted = check_labels(labels)
         with self._transaction() as tx:
             return tx.count_claimed(wanted)
+
+    def holder_for(self, supervisor: str) -> str:
+        """The holder of a task call by `supervisor`: an engine has no `holder_of`, so the
+        supervisor name."""
+        return supervisor
+
+    @_retried
+    def count_holder(self, holder: str, labels: Mapping[str, str] | None = None) -> int:
+        """How many tasks `holder` has now whose token has each of `labels`: claimed or
+        waiting with that holder, or reserved for it."""
+        wanted = check_labels(labels)
+        with self._transaction() as tx:
+            return tx.count_holder(holder, wanted)
 
     @_retried
     def report(
@@ -1056,9 +1097,10 @@ class Engine:
             if timer.kind == "run_limit":
                 timer.status = "cancelled"
 
-    def _grant(self, tx: Transaction, task: tables.Task) -> TaskGrant:
-        """The grant of a claimed task. A child's state is named `<workflow>/<state>`,
-        as the claim names it."""
+    def _grant(self, tx: Transaction, task: tables.Task, *, reserved: bool = False) -> TaskGrant:
+        """The grant of a claimed task; `reserved`: the task was reserved for its holder
+        before this claim. A child's state is named `<workflow>/<state>`, as the claim
+        names it."""
         row = self._existing(tx, task.token)
         last = tx.last_accepted(task.token)
         # The routine gets the event's name only: a payload that the token keeps is in
@@ -1075,6 +1117,7 @@ class Engine:
             memory=tx.memory(task.token, task.state),
             entered_by=entered_by,
             labels=dict(row.labels),
+            reserved=reserved,
         )
 
     # ── time ────────────────────────────────────────────────────────────
@@ -1249,7 +1292,13 @@ class Engine:
         if not spec.parallel:
             task = tx.queue_task(row.token, state, visit)
             tx.append(row.token, "task_queued", task=task.id, state=state)
-            tx.ready(_claim_name(row, state), row.labels, token=row.token)
+            holder = None
+            if spec.same_holder_of is not None:
+                holder = tx.latest_holder(row.token, spec.same_holder_of)
+            if holder is None:  # no holder to keep it for: open to every holder
+                tx.ready(_claim_name(row, state), row.labels, token=row.token)
+            else:
+                self._reserve(tx, row, task, holder, check_released=True)
         if spec.timeout is not None:
             self._set_timer(tx, row, TIMEOUT, None, parse_duration(spec.timeout), kind="timeout")
         inputs = {key: row.context[key] for key in spec.inputs if key in row.context}
@@ -1261,6 +1310,20 @@ class Engine:
             child = child_id(row.token, state, visit, workflow)
             tx.append(row.token, "branch_started", workflow=workflow, token=public_id(child))
             self._create(tx, child, inputs, self.graphs[workflow], parent=row)
+
+    def _reserve(
+        self,
+        tx: Transaction,
+        row: tables.Token,
+        task: tables.Task,
+        holder: str,
+        *,
+        check_released: bool = False,
+    ) -> None:
+        """Reserve the queued `task` for `holder`: only its claim can take it. With
+        `check_released`, a holder that was released is refused (not yet used)."""
+        task.status, task.reserved_for = "reserved", holder
+        tx.ready(_claim_name(row, task.state), row.labels, token=row.token, reserved_for=holder)
 
     def _set_timer(
         self,

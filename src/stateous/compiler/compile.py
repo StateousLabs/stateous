@@ -79,6 +79,8 @@ def _state(flow: Workflow, state: State) -> dict[str, Any]:
             out["into"] = state.into
     else:
         out["emits"] = _emits(flow, state)
+    if state.same_holder_of is not None:
+        out["same_holder_of"] = state.same_holder_of
     return out
 
 

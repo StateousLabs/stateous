@@ -444,3 +444,97 @@ def test_a_branch_guard_may_read_a_field_of_a_childs_context() -> None:
     flow.transition(reviews, reviews, on="joined", otherwise=True)
 
     validate(flow)
+
+
+# ── same_holder_of and holder_lost ────────────────────────────────────────
+
+
+def holder_flow(*, skip: bool = False, lost: bool = True) -> tuple[Workflow, State, State, State]:
+    """work -> review (same_holder_of work); with `skip`, triage -> review skips work."""
+    flow = Workflow("w")
+    triage = flow.state("triage")
+    work = flow.state("work")
+    review_ = flow.state("review", same_holder_of=work)
+    done = flow.event("done")
+    flow.transition(START, triage)
+    flow.transition(triage, review_ if skip else work, on=done)
+    if not skip:
+        flow.transition(work, review_, on=done)
+    flow.transition(review_, END, on=done)
+    if lost:
+        flow.transition(review_, work, on=flow.event("redo"))
+    return flow, work, review_, triage
+
+
+def test_same_holder_of_passes_when_every_path_passes_the_named_state() -> None:
+    flow, work, review_, _ = holder_flow()
+    flow.transition(review_, work, on="holder_lost")
+
+    validate(flow)
+
+
+def test_same_holder_of_is_refused_when_a_path_skips_the_named_state() -> None:
+    flow, work, review_, _ = holder_flow(skip=True)
+    flow.transition(review_, work, on="holder_lost")
+
+    assert (
+        "state 'review': a path from START reaches it without passing 'work' (same_holder_of): "
+        "START -> triage -> review"
+    ) in refused(flow)
+
+
+def test_a_state_with_same_holder_of_needs_a_holder_lost_transition() -> None:
+    flow, *_ = holder_flow()
+
+    assert "state 'review': add a transition on 'holder_lost'" in refused(flow)
+
+
+@pytest.mark.parametrize("shape", ["self", "two_states"])
+def test_holder_lost_that_can_loop_through_same_holder_of_states_is_refused(shape: str) -> None:
+    flow = Workflow("w")
+    work = flow.state("work")
+    review_ = flow.state("review", same_holder_of=work)
+    check = flow.state("check", same_holder_of=work)
+    done = flow.event("done")
+    flow.transition(START, work)
+    flow.transition(work, review_, on=done)
+    flow.transition(review_, check, on=done)
+    flow.transition(check, END, on=done)
+    flow.transition(work, work, on="holder_lost")
+    if shape == "self":
+        flow.transition(review_, review_, on="holder_lost")
+        flow.transition(check, work, on="holder_lost")
+        expected = "review -> review"
+    else:
+        flow.transition(review_, check, on="holder_lost")
+        flow.transition(check, review_, on="holder_lost")
+        expected = "review -> check -> review"
+
+    assert (
+        f"state 'review': its holder_lost transitions can loop back through same_holder_of "
+        f"states: {expected}"
+    ) in refused(flow)
+
+
+def test_holder_lost_through_a_state_without_same_holder_of_is_not_a_loop() -> None:
+    flow, work, review_, _ = holder_flow()
+    flow.transition(review_, work, on="holder_lost")
+    flow.transition(work, work, on="holder_lost")
+
+    validate(flow)
+
+
+def test_guards_may_count_the_new_own_events() -> None:
+    from stateous.compiler.compile import compile_workflow
+
+    flow = Workflow("w")
+    work = flow.state("work")
+    done = flow.event("done")
+    flow.transition(START, work)
+    flow.transition(work, END, on=done, when="count('holder_lost') < 1")
+    flow.transition(work, END, on=done, otherwise=True)
+
+    validate(flow)
+    document = compile_workflow(flow)
+    guards = [t.get("when") for t in document["transitions"]]
+    assert "count('holder_lost') < 1" in guards

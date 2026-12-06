@@ -42,7 +42,7 @@ Many routes answer with a token, in this form:
 | `context` | The token's context. |
 | `entered_at` | When the token entered this state. |
 | `parent` | Only on a child token: the token whose parallel state started it. |
-| `holder` | Who holds the token's task now, while it is claimed or waiting. `null` at other times. See [Holders](../concepts/holders.md). |
+| `holder` | Who holds the token's task now, while it is claimed, waiting or reserved. `null` at other times. See [Holders](../concepts/holders.md). |
 | `locks` | The locks that the token holds or waits for, as `{name, key, position}`. `[]` for none. |
 
 ## Tokens
@@ -141,7 +141,7 @@ A supervisor uses these routes. A person or a program can also report the outcom
 
 ### `POST /tasks/claim`
 
-Take the oldest queued task of the states that the supervisor serves.
+Take a task of the states that the supervisor serves: first one reserved for the claim's holder, then the oldest queued one. A task reserved for another holder is never taken.
 
 | Body field | Meaning |
 |---|---|
@@ -164,9 +164,12 @@ If no task is queued, the answer is `204`. Else the answer is the grant:
   "attempt": 1,
   "context": {"repo": "acme/api"},
   "memory": {},
-  "entered_by": {"name": "done"}
+  "entered_by": {"name": "done"},
+  "reserved": false
 }
 ```
+
+`reserved` is `true` when the task was reserved for the claim's holder before the claim (`same_holder_of`). It is always in the answer. A client that reads a grant without it takes `false`.
 
 `entered_by` is the name of the event that moved the token into the state. For the first state of a token, it is `__started__`. It has no payload: an event whose payload the token keeps declares `into=`, and the payload is in `context`.
 

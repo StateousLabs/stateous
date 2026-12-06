@@ -54,6 +54,8 @@ class TaskGrant:
     entered_by: EventRecord | None
     labels: dict[str, str] = field(default_factory=dict[str, str])
     """The token's labels."""
+    reserved: bool = False
+    """The task was reserved for its holder before this claim (`same_holder_of`)."""
 
     def to_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -64,6 +66,7 @@ class TaskGrant:
             "attempt": self.attempt,
             "context": self.context,
             "memory": self.memory,
+            "reserved": self.reserved,
         }
         if self.entered_by is not None:
             out["entered_by"] = self.entered_by.to_json()
@@ -86,6 +89,7 @@ class TaskGrant:
             memory=_required_object(body, "memory", what),
             entered_by=None if entered is None else EventRecord.from_json(entered),
             labels=_labels(body.get("labels")),
+            reserved=_flag(body, "reserved", what),
         )
 
 
@@ -207,6 +211,14 @@ def _whole(body: dict[str, Any], key: str, what: str) -> int:
     value = body.get(key)
     if type(value) is not int:
         raise WireError(f"{what} needs {key!r} as a whole number")
+    return value
+
+
+def _flag(body: dict[str, Any], key: str, what: str) -> bool:
+    """A true-or-false field; False when absent."""
+    value = body.get(key, False)
+    if type(value) is not bool:
+        raise WireError(f"{what}: {key!r} must be true or false")
     return value
 
 

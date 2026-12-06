@@ -95,7 +95,8 @@ FACTS: dict[str, list[str]] = {
         "START",
         "END",
         "otherwise=True",
-        "three events of its own: `timeout`, `error` and `joined`",
+        "seven events of its own: `timeout`, `error`, `joined`, "
+        "`holder_quiet`, `holder_back`, `holder_lost` and `run_limit`",
         "```mermaid",
         "inside/words.md",
     ],

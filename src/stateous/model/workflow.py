@@ -37,7 +37,31 @@ JOINED = "joined"
 """Fired on a token in a parallel state when the state's join is met (see the
 docs, Concepts > Parallel and nested work)."""
 
-RESERVED_EVENTS = (TIMEOUT, ERROR, JOINED, STARTED)
+HOLDER_QUIET = "holder_quiet"
+"""Fired when a holder has been silent for longer than its quiet time."""
+
+HOLDER_BACK = "holder_back"
+"""Fired when a quiet holder makes contact again."""
+
+HOLDER_LOST = "holder_lost"
+"""Fired when a holder is released: its tasks will not be done."""
+
+RUN_LIMIT = "run_limit"
+"""Fired when a token has run for longer than its run limit."""
+
+COLLECTABLE = (HOLDER_QUIET, HOLDER_BACK, RUN_LIMIT)
+"""The own events that a state with no transition on them hands to the collector."""
+
+RESERVED_EVENTS = (
+    TIMEOUT,
+    ERROR,
+    JOINED,
+    HOLDER_QUIET,
+    HOLDER_BACK,
+    HOLDER_LOST,
+    RUN_LIMIT,
+    STARTED,
+)
 """Events Stateous fires itself. Transitions use them by name; no one declares them."""
 
 JOINS = ("all", "any")
@@ -87,6 +111,9 @@ class State:
     """For a parallel state: the context keys that each child starts with."""
     into: str | None = None
     """For a parallel state: the context field that keeps the join's `Branches`."""
+    same_holder_of: str | None = None
+    """The name of a state of the same workflow: the task of this state is reserved for
+    the holder of the token's latest task of that state."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -166,6 +193,7 @@ class Workflow:
         join: str = "all",
         inputs: Sequence[str] = (),
         into: str | None = None,
+        same_holder_of: State | None = None,
     ) -> State:
         """Add a state to the workflow.
 
@@ -191,6 +219,9 @@ class Workflow:
                 must give each field that a child's context requires.
             into: For a parallel state: the context field that keeps the join's
                 `Branches`, so that the routines of later states can read them.
+            same_holder_of: Another state of this workflow, with a routine. The
+                task of this state is reserved for the holder of the token's latest
+                task of that state: only that holder can claim it.
 
         Returns:
             The state, to use in transitions.
@@ -199,7 +230,8 @@ class Workflow:
             DefinitionError: The name is not valid, is used, or is Stateous's own.
                 Or the timeout is not a duration, `retries` is not 0 or more, or
                 `parallel`, `join`, `inputs` or `into` breaks a rule of a parallel
-                state.
+                state. Or `same_holder_of` is not another state of this workflow
+                with a routine.
         """
         if name in (START.name, END.name):
             raise DefinitionError(
@@ -234,6 +266,7 @@ class Workflow:
                     f"state {name!r}: into is for a parallel state; add parallel=[...]"
                 )
             _check_into(f"state {name!r}", self.context, into, Branches)
+        named = self._same_holder_of(name, same_holder_of)
         declared = State(
             name,
             workflow=self.name,
@@ -243,9 +276,28 @@ class Workflow:
             join=join,
             inputs=tuple(inputs),
             into=into,
+            same_holder_of=named,
         )
         self.states[name] = declared
         return declared
+
+    def _same_holder_of(self, name: str, named: State | None) -> str | None:
+        """The name that `same_holder_of` gives, checked: a state of this workflow, with a
+        routine, other than the state `name` itself."""
+        if named is None:
+            return None
+        found = cast("object", named)  # as given: a user can pass anything
+        if (
+            not isinstance(found, State)
+            or self.states.get(named.name) is not named
+            or named.parallel
+            or named.name == name
+        ):
+            raise DefinitionError(
+                f"state {name!r}: same_holder_of must name another state of "
+                f"{self.name!r} with a routine"
+            )
+        return named.name
 
     def _children(
         self, name: str, parallel: Sequence[Workflow], retries: int
@@ -282,8 +334,9 @@ class Workflow:
 
         Args:
             name: The event's name, unique in the workflow. Do not declare
-                Stateous's own events, `timeout`, `error` and `joined`: a
-                transition uses them by name.
+                Stateous's own events (`timeout`, `error`, `joined`, `holder_quiet`,
+                `holder_back`, `holder_lost` and `run_limit`): a transition uses
+                them by name.
             payload: The Pydantic model of the data that the event carries. None:
                 no data. Guards read it; routines do not.
             into: The context field that keeps the payload when the event is

@@ -17,7 +17,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import TracebackType
-from typing import Any, cast
+from typing import Any, Literal, cast, overload
 
 from sqlalchemy.engine import Engine as Database
 
@@ -167,11 +167,27 @@ class ControlPlane:
         """What `GET /health` answers: the workflow's name and its checksum."""
         return {"workflow": self._graph.name, "checksum": self._graph.checksum}
 
+    @overload
     def on_task_ready(
-        self, callback: Callable[[str, Mapping[str, str]], None]
+        self, callback: Callable[[str, Mapping[str, str]], None], *, reserved: Literal[False] = ...
+    ) -> Callable[[], None]: ...
+
+    @overload
+    def on_task_ready(
+        self,
+        callback: Callable[[str, Mapping[str, str], str | None], None],
+        *,
+        reserved: Literal[True],
+    ) -> Callable[[], None]: ...
+
+    def on_task_ready(
+        self, callback: Callable[..., None], *, reserved: bool = False
     ) -> Callable[[], None]:
         """Call `callback(state, labels)` after each commit that makes a task of
-        `state` claimable: a new task, a retry, or a resume. A child's state is
+        `state` claimable: a new task, a retry, a resume, or a task reserved for a
+        holder (`same_holder_of`). With `reserved=True`, `callback(state, labels,
+        reserved_for)` also gets the holder that only may claim the task, or None for an
+        open task; a 2-argument callback hears reserved tasks too. A child's state is
         `<workflow>/<state>`, as a claim names it; `labels` are its token's. The
         callback runs on the thread of the change; it must be quick. A callback that
         raises is logged, and the change stays. Returns the function that removes the
@@ -179,6 +195,8 @@ class ControlPlane:
 
         A transport uses it to wake a claim that waits, or to publish "work for these
         states" to a queue. It is a hint: the claim is still the only way to a task."""
+        if reserved:
+            return self._engine.on_task_ready(callback, reserved=True)
         return self._engine.on_task_ready(callback)
 
     # ── tokens ──────────────────────────────────────────────────────────
@@ -379,6 +397,12 @@ class ControlPlane:
         """How many tasks are claimed now whose token has each of `labels`: for an
         entitlement, for example "about 3 tasks at a time on this plan"."""
         return self._engine.count_claimed(labels)
+
+    def count_holder(self, holder: str, labels: Mapping[str, str] | None = None) -> int:
+        """How many tasks `holder` has now whose token has each of `labels`: tasks that
+        are claimed or waiting with that holder, or reserved for it. Soft, like
+        `count_claimed`."""
+        return self._engine.count_holder(holder, labels)
 
     def report(
         self,
@@ -734,9 +758,12 @@ class AsCaller:
         return self.plane.health()
 
     def on_task_ready(
-        self, callback: Callable[[str, Mapping[str, str]], None]
+        self,
+        callback: Callable[[str, Mapping[str, str], str | None], None],
+        *,
+        reserved: Literal[True],
     ) -> Callable[[], None]:
-        return self.plane.on_task_ready(callback)
+        return self.plane.on_task_ready(callback, reserved=True)
 
     def start(
         self,

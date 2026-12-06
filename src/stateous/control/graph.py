@@ -24,9 +24,18 @@ TIMEOUT = "timeout"
 ERROR = "error"
 JOINED = "joined"
 """Fired on a token in a parallel state when the state's join is met."""
-OWN_EVENTS = frozenset({STARTED, TIMEOUT, ERROR, JOINED})
+HOLDER_QUIET = "holder_quiet"
+HOLDER_BACK = "holder_back"
+HOLDER_LOST = "holder_lost"
+RUN_LIMIT = "run_limit"
+COLLECTABLE = (HOLDER_QUIET, HOLDER_BACK, RUN_LIMIT)
+"""The own events that go to the collector when the state has no transition on them."""
+OWN_EVENTS = frozenset(
+    {STARTED, TIMEOUT, ERROR, JOINED, HOLDER_QUIET, HOLDER_BACK, HOLDER_LOST, RUN_LIMIT}
+)
 """Stateous's own events. Only the engine fires them. Transitions name `timeout`,
-`error` and `joined`; no one outside may fire them."""
+`error`, `joined`, `holder_quiet`, `holder_back`, `holder_lost` and `run_limit`; no one
+outside may fire them."""
 
 
 @dataclass(frozen=True)
@@ -41,6 +50,8 @@ class StateSpec:
     inputs: tuple[str, ...] = ()
     into: str | None = None
     """A parallel state's context field for the join's branches."""
+    same_holder_of: str | None = None
+    """The state whose latest holder this state's task is reserved for."""
 
 
 @dataclass(frozen=True)
@@ -158,6 +169,7 @@ def _state(name: str, spec: dict[str, Any]) -> StateSpec:
         join=spec.get("join", "all"),
         inputs=tuple(spec.get("inputs", ())),
         into=spec.get("into"),
+        same_holder_of=spec.get("same_holder_of"),
     )
 
 

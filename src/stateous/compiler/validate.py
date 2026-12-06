@@ -17,8 +17,12 @@ from stateous.compiler.exclusive import Where, check
 from stateous.model.workflow import (
     END,
     ERROR,
+    HOLDER_BACK,
+    HOLDER_LOST,
+    HOLDER_QUIET,
     JOINED,
     MAX_TOKEN_ID,
+    RUN_LIMIT,
     START,
     TIMEOUT,
     DefinitionError,
@@ -91,6 +95,7 @@ def _problems(flow: Workflow) -> Iterable[str]:
     yield from _branch_context_fields(flow)
     yield from _parallel_exits(flow)
     yield from _counted_events(flow)
+    yield from _holder_rules(flow)
 
 
 def _unreachable(flow: Workflow) -> Iterable[str]:
@@ -226,12 +231,101 @@ def _parallel_exits(flow: Workflow) -> Iterable[str]:
 
 
 def _counted_events(flow: Workflow) -> Iterable[str]:
-    known = set(flow.events) | {TIMEOUT, ERROR, JOINED}
+    known = set(flow.events) | {
+        TIMEOUT,
+        ERROR,
+        JOINED,
+        HOLDER_QUIET,
+        HOLDER_BACK,
+        HOLDER_LOST,
+        RUN_LIMIT,
+    }
     for edge in flow.transitions:
         if edge.when is None:
             continue
         for event in sorted(edge.when.events - known):
             yield f"guard {edge.when.expression!r} counts {event!r}, which is not an event"
+
+
+def _holder_rules(flow: Workflow) -> Iterable[str]:
+    """The checks of `same_holder_of`: every path from START passes the named state, the
+    state can take `holder_lost`, and no `holder_lost` loop runs only through states
+    with `same_holder_of`."""
+    for state in flow.states.values():
+        if state.same_holder_of is None:
+            continue
+        named = flow.states[state.same_holder_of]
+        path = _path_avoiding(flow, state, named)
+        if path is not None:
+            yield (
+                f"state {state.name!r}: a path from START reaches it without passing "
+                f"{named.name!r} (same_holder_of): {path}"
+            )
+        if not _takes(flow, state, HOLDER_LOST):
+            yield f"state {state.name!r}: add a transition on {HOLDER_LOST!r}"
+    yield from _holder_lost_loops(flow)
+
+
+def _takes(flow: Workflow, state: State, event: str) -> bool:
+    return any(edge.source is state and edge.event.name == event for edge in flow.transitions)
+
+
+def _path_avoiding(flow: Workflow, target: State, named: State) -> str | None:
+    """One path from START to `target` that never enters `named`, as `START -> a -> X`;
+    None when there is none."""
+    seen: set[str] = {START.name}
+    paths: list[tuple[State, list[str]]] = [(START, ["START"])]
+    while paths:
+        current, path = paths.pop(0)
+        for edge in flow.transitions:
+            nxt = edge.target
+            if edge.source is not current or nxt is named or nxt.name in seen:
+                continue
+            if nxt is target:
+                return " -> ".join([*path, target.name])
+            seen.add(nxt.name)
+            if nxt is not END:
+                paths.append((nxt, [*path, nxt.name]))
+    return None
+
+
+def _holder_lost_loops(flow: Workflow) -> Iterable[str]:
+    """No cycle of `holder_lost` transitions (every target, guarded or not) passes only
+    through states with `same_holder_of`: a released holder could make the token move
+    without end."""
+    bound = {name for name, state in flow.states.items() if state.same_holder_of is not None}
+    after: dict[str, list[str]] = {name: [] for name in bound}
+    for edge in flow.transitions:
+        if (
+            edge.event.name == HOLDER_LOST
+            and edge.source.name in bound
+            and edge.target.name in bound
+        ):
+            after[edge.source.name].append(edge.target.name)
+    for first in flow.states:  # declaration order
+        if first not in bound:
+            continue
+        cycle = _cycle_back_to(first, after)
+        if cycle is not None:
+            yield (
+                f"state {first!r}: its holder_lost transitions can loop back through "
+                f"same_holder_of states: {' -> '.join(cycle)}"
+            )
+
+
+def _cycle_back_to(first: str, after: dict[str, list[str]]) -> list[str] | None:
+    """A path `first -> ... -> first` along `after`, or None."""
+    seen: set[str] = set()
+    paths: list[list[str]] = [[first]]
+    while paths:
+        path = paths.pop(0)
+        for nxt in after[path[-1]]:
+            if nxt == first:
+                return [*path, first]
+            if nxt not in seen:
+                seen.add(nxt)
+                paths.append([*path, nxt])
+    return None
 
 
 def _start_fallback(child: Workflow) -> Iterable[str]:

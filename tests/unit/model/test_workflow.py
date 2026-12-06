@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from stateous import END, START, Workflow
-from stateous.model.workflow import JOINED, RESERVED_EVENTS, DefinitionError
+from stateous.model.workflow import JOINED, RESERVED_EVENTS, DefinitionError, State
 
 from ...parallel import ALL_APPROVED, parallel_workflow, review
 
@@ -407,3 +407,36 @@ def test_a_guard_on_joined_reads_no_payload_field_outside_branches() -> None:
 
     with pytest.raises(DefinitionError, match="'joined' payload has no field 'count'"):
         flow.transition(reviews, END, on="joined", when="payload.count > 1")
+
+
+@pytest.mark.parametrize("named", ["START", "parallel", "other workflow"])
+def test_same_holder_of_must_name_another_state_with_a_routine(named: str) -> None:
+    flow = Workflow("w")
+    other = Workflow("o").state("work")
+    given: State = {
+        "START": START,
+        "parallel": flow.state("fan", parallel=[review("a")]),
+        "other workflow": other,
+    }[named]
+
+    with pytest.raises(
+        DefinitionError,
+        match="state 'review': same_holder_of must name another state of 'w' with a routine",
+    ):
+        flow.state("review", same_holder_of=given)
+
+
+def test_same_holder_of_names_a_state_declared_before_it() -> None:
+    flow = Workflow("w")
+    work = flow.state("work")
+    reviewing = flow.state("review", same_holder_of=work)
+
+    assert reviewing.same_holder_of == "work"
+    assert work.same_holder_of is None
+
+
+@pytest.mark.parametrize("name", ["holder_quiet", "holder_back", "holder_lost", "run_limit"])
+def test_the_new_own_events_cannot_be_declared(name: str) -> None:
+    assert name in RESERVED_EVENTS
+    with pytest.raises(DefinitionError, match=f"event {name!r} is Stateous's own"):
+        Workflow("w").event(name)

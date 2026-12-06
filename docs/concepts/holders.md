@@ -26,8 +26,36 @@ A heartbeat, a report, a note and a memory write each get their holder in the sa
 
 - A report, a note or a memory write from another holder is refused with `task_not_held`.
 - A heartbeat from another holder never fails. The task is in `lost`, and its lease is not renewed.
-- A token shows `holder`: who holds its task now, while the task is claimed or waiting. It is `null` at other times.
+- A token shows `holder`: who holds its task now, while the task is claimed, waiting or reserved. For a reserved task, it is the holder it is reserved for. It is `null` at other times.
 - A task keeps its last holder when it ends.
+
+**Keep a task with one holder: `same_holder_of`.** Say a person works on a ticket, and a review must go to that same person. Name the earlier state:
+
+```python
+review = flow.state("review", same_holder_of=coding)
+```
+
+When a token enters `review`, its task is **reserved** for the holder of the token's latest task of `coding`. That is the holder of its last claim, in any visit and any attempt. Only a claim of that holder can take it. The grant says `"reserved": true`. A reserved task is claimed with `POST /tasks/claim` like any task: the states, the labels and the holder must match.
+
+- If the latest task of `coding` was never claimed, the task is not reserved. It is queued, and open to every holder. This happens, for example, when `timeout` cancelled the task of `coding`.
+- When the token leaves the state, a reserved task is cancelled, as a queued task is.
+- A paused token's reserved task waits. On resume, the control plane tells the holder again.
+
+**The claim order.** A claim takes, among the tasks it may take:
+
+1. the tasks reserved for the claim's holder, the oldest first;
+2. then the open tasks, the oldest first.
+
+"Oldest" is the lowest task id in each group. A task reserved for another holder is never taken. A waiting claim wakes for a task reserved for its holder, and for an open task. It does not wake for a task reserved for another holder.
+
+**Count a holder's tasks.** `plane.count_holder(holder, labels=None)` counts the tasks of tokens that have the labels. A task counts if it is claimed or waiting with that holder, or reserved for it. The count is soft, like `count_claimed`.
+
+**Compile checks.** `compile` refuses a workflow in these cases:
+
+- `same_holder_of` names the state itself, a parallel state, START, END, or a state of another workflow.
+- A path from START reaches the state without passing the named state.
+- The state has no transition on `holder_lost`.
+- The `holder_lost` transitions can loop back through `same_holder_of` states. A transition on `holder_lost` must not lead back into a `same_holder_of` state through other `same_holder_of` states. Else a released holder could make the token move without end.
 
 **Tasks-only routes.** `create_app(plane, routes="tasks")` serves only the routes of a supervisor: claim, heartbeat, report, note, memory and health. Every other route answers 404 `not_found`. Use it for the port that supervisors reach.
 
@@ -53,6 +81,7 @@ assert plane.get("T-1").holder == "user-u42"
 - Only the recorded holder can report, note or write memory for a task.
 - A bad value from `holder_of` changes nothing.
 - Without `holder_of`, a task is held by the supervisor name, as in 0.6.
+- A reserved task is never granted to another holder.
 - Not guaranteed: that two holders are different people. Your `holder_of` decides that.
 
 ## See also

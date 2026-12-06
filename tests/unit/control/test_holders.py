@@ -1,12 +1,19 @@
 """Holders: who holds a task, as `holder_of` or the supervisor name gives it."""
 
+import json
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 from stateous import ControlPlane
 from stateous.control.access import HolderOf
+from stateous.control.engine import Engine
 from stateous.control.errors import InvalidArgument, TaskNotHeld
+from stateous.model.graph_file import checksum, structure
 from stateous.model.wire import Outcome
 
+from ...conftest import sdlc_workflow
 from .support import Clock, new_engine, sdlc
 
 TICKET = {"repo": "acme/api"}
@@ -138,3 +145,228 @@ def test_token_holder_is_none_while_the_task_is_queued() -> None:
         plane.start("T-1", TICKET)
 
         assert plane.get("T-1").holder is None
+
+
+# ── same_holder_of: reserved tasks and the claim order ────────────────────
+
+
+def review_document() -> dict[str, Any]:
+    """work -> review (same_holder_of work). `holder_lost` takes review back to work; a
+    `timeout` of work also goes to review, to make a review whose work was never claimed."""
+    return {
+        "stateous": 1,
+        "workflow": "w",
+        "states": {
+            "work": {"timeout": "1h", "retries": 1, "emits": ["done"]},
+            "review": {"emits": ["approved"], "same_holder_of": "work"},
+        },
+        "events": {"done": {}, "approved": {}},
+        "transitions": [
+            {"from": "__start__", "to": "work"},
+            {"from": "work", "to": "review", "on": "done"},
+            {"from": "work", "to": "review", "on": "timeout"},
+            {"from": "review", "to": "__end__", "on": "approved"},
+            {"from": "review", "to": "work", "on": "holder_lost"},
+        ],
+        "schemas": {},
+    }
+
+
+DONE = Outcome(kind="event", event="done")
+
+
+def reviewing(engine: Engine, token: str, holder: str) -> None:
+    """Start `token`, work it as `holder`, and finish: its review is now reserved."""
+    engine.start(token, {})
+    grant = engine.claim(holder, ["work"])
+    assert grant is not None
+    engine.report(grant.task, DONE, supervisor=holder)
+
+
+def test_a_reserved_task_is_never_granted_to_another_holder() -> None:
+    engine = new_engine(review_document())
+    reviewing(engine, "T-1", "h1")
+
+    assert engine.claim("h2", ["review"]) is None
+    grant = engine.claim("h1", ["review"])
+    assert grant is not None
+    assert grant.reserved is True
+    assert engine.get("T-1").holder == "h1"
+
+
+def test_an_open_task_is_granted_with_reserved_false() -> None:
+    engine = new_engine(review_document())
+    engine.start("T-1", {})
+
+    grant = engine.claim("h1", ["work"])
+
+    assert grant is not None
+    assert grant.reserved is False
+
+
+def test_claim_takes_reserved_tasks_first_then_open_tasks_oldest_first() -> None:
+    engine = new_engine(review_document())
+    engine.start("A", {})  # task 1, open
+    engine.start("B", {})  # task 2, open
+    engine.start("C", {}, labels={"team": "c"})  # task 3
+    grant = engine.claim("h1", ["work"], labels={"team": "c"})
+    assert grant is not None
+    engine.report(grant.task, DONE, supervisor="h1")  # task 4: C's review, reserved for h1
+
+    order: list[tuple[str, bool]] = []
+    for _ in range(3):
+        grant = engine.claim("h1", ["work", "review"])
+        assert grant is not None
+        order.append((grant.token, grant.reserved))
+
+    assert order == [("C", True), ("A", False), ("B", False)]
+
+
+def test_the_reservation_goes_to_the_holder_of_the_latest_task_of_the_named_state() -> None:
+    engine = new_engine(review_document())
+    engine.start("T-1", {})
+    first = engine.claim("h1", ["work"])
+    assert first is not None
+    engine.report(first.task, Outcome(kind="failed", error="x"), supervisor="h1")
+    # the retry is claimed by another holder: it is the holder of the latest claim
+    second = engine.claim("h2", ["work"])
+    assert second is not None
+    engine.report(second.task, DONE, supervisor="h2")
+
+    assert engine.claim("h1", ["review"]) is None
+    assert engine.claim("h2", ["review"]) is not None
+
+
+def test_a_named_state_whose_task_was_never_claimed_gives_an_open_task() -> None:
+    clock = Clock()
+    engine = new_engine(review_document(), clock=clock)
+    engine.start("T-1", {})
+    clock.advance(hours=2)
+    engine.tick()  # work times out unclaimed, and the token goes to review
+
+    assert engine.get("T-1").state == "review"
+    grant = engine.claim("h2", ["review"])
+    assert grant is not None
+    assert grant.reserved is False
+
+
+def test_count_holder_counts_claimed_waiting_and_reserved_with_labels() -> None:
+    clock = Clock()
+    with ControlPlane(review_document(), database="sqlite://", migrate=True, now=clock) as plane:
+        plane.start("A", {}, labels={"team": "x"})
+        plane.start("B", {}, labels={"team": "y"})
+        plane.start("C", {}, labels={"team": "x"})
+        assert plane.count_holder("h1") == 0
+        a = plane.claim("h1", ["work"])  # claimed
+        assert a is not None
+        b = plane.claim("h1", ["work"])
+        assert b is not None
+        plane.report(b.task, DONE, supervisor="h1")  # B's review is reserved for h1
+        assert plane.claim("h2", ["work"]) is not None  # C is h2's
+
+        assert plane.count_holder("h1") == 2
+        assert plane.count_holder("h1", {"team": "x"}) == 1
+        assert plane.count_holder("h1", {"team": "y"}) == 1
+        assert plane.count_holder("h2") == 1
+        assert plane.count_holder("nobody") == 0
+        assert plane.count_claimed({}) == 2  # unchanged: claimed tasks only
+
+
+def test_a_reserved_task_is_cancelled_when_the_token_leaves_the_state() -> None:
+    engine = new_engine(review_document())
+    reviewing(engine, "T-1", "h1")
+    review = next(
+        e for e in engine.history("T-1") if e.kind == "task_queued" and e.data["state"] == "review"
+    )
+
+    engine.fire("T-1", "approved", None)
+
+    kinds = [e.kind for e in engine.history("T-1")]
+    assert kinds.count("task_cancelled") == 1
+    with engine.store.transaction(engine.clock()) as tx:
+        row = tx.task(review.data["task"])
+        assert row is not None
+        assert row.status == "cancelled"
+
+
+def test_a_failed_token_cancels_its_reserved_task() -> None:
+    engine = new_engine(review_document())
+    reviewing(engine, "T-1", "h1")
+
+    engine.cancel("T-1")
+
+    assert engine.claim("h1", ["review"]) is None
+    assert "task_cancelled" in [e.kind for e in engine.history("T-1")]
+
+
+def test_a_paused_token_with_a_reserved_task_readies_it_for_its_holder_on_resume() -> None:
+    clock = Clock()
+    with ControlPlane(review_document(), database="sqlite://", migrate=True, now=clock) as plane:
+        heard: list[tuple[str, dict[str, str], str | None]] = []
+        two: list[str] = []
+        plane.on_task_ready(
+            lambda state, labels, holder: heard.append((state, dict(labels), holder)), reserved=True
+        )
+        plane.on_task_ready(lambda state, labels: two.append(state))
+        plane.start("T-1", {}, labels={"team": "x"})
+        grant = plane.claim("h1", ["work"])
+        assert grant is not None
+        plane.report(grant.task, DONE, supervisor="h1")
+        assert heard[-1] == ("review", {"team": "x"}, "h1")
+        plane.pause("T-1")
+        assert plane.claim("h1", ["review"]) is None  # a paused token's task waits
+        heard.clear()
+        two.clear()
+
+        plane.resume("T-1")
+
+        assert heard == [("review", {"team": "x"}, "h1")]
+        assert two == ["review"]  # a 2-argument callback hears reserved tasks too
+        assert plane.claim("h2", ["review"]) is None
+        assert plane.claim("h1", ["review"]) is not None
+
+
+def test_an_open_task_is_readied_with_no_holder() -> None:
+    with ControlPlane(review_document(), database="sqlite://", migrate=True, now=Clock()) as plane:
+        heard: list[str | None] = []
+        plane.on_task_ready(lambda state, labels, holder: heard.append(holder), reserved=True)
+
+        plane.start("T-1", {})
+
+        assert heard == [None]
+
+
+def test_a_task_requeued_after_a_failure_or_a_lapsed_lease_has_no_holder() -> None:
+    clock = Clock()
+    engine = new_engine(review_document(), clock=clock)
+    engine.start("A", {})
+    engine.start("B", {})
+    failing = engine.claim("h1", ["work"])
+    lapsing = engine.claim("h1", ["work"])
+    assert failing is not None and lapsing is not None
+    assert engine.get("A").holder == engine.get("B").holder == "h1"
+
+    engine.report(failing.task, Outcome(kind="failed", error="boom"), supervisor="h1")
+    clock.advance(minutes=30)  # past the lease; the task was never renewed
+    engine.tick()
+
+    for token in ("A", "B"):
+        assert engine.get(token).holder is None
+    rows: list[tuple[str, str | None]] = []
+    for task_id in (failing.task, lapsing.task):
+        with engine.store.transaction(engine.clock()) as tx:
+            row = tx.task(task_id)
+            assert row is not None
+            rows.append((row.status, row.holder))
+    assert rows == [("queued", "h1"), ("queued", "h1")]  # the holder column is kept
+
+
+def test_a_06_graph_file_has_the_same_structure_and_checksum() -> None:
+    from stateous.compiler.compile import compile_workflow
+
+    built = json.loads(Path("examples/sdlc/build/sdlc.json").read_text(encoding="utf-8"))
+    compiled = compile_workflow(sdlc_workflow())
+
+    assert compiled == built
+    assert checksum(compiled) == checksum(built)
+    assert structure(compiled) == structure(built)

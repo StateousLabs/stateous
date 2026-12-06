@@ -10,6 +10,7 @@ runs on a thread from the pool."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import UTC, datetime
@@ -77,8 +78,13 @@ class Served(Protocol):
     def lost(self) -> bool: ...
 
     def on_task_ready(
-        self, callback: Callable[[str, Mapping[str, str]], None]
+        self,
+        callback: Callable[[str, Mapping[str, str], str | None], None],
+        *,
+        reserved: Literal[True],
     ) -> Callable[[], None]: ...
+
+    def holder_for(self, supervisor: str) -> str: ...
 
     def start(
         self,
@@ -174,7 +180,7 @@ def create_app(
     if waiting is None:
         waiting = WaitingClaims()
     if waiting.subscribe is None:
-        waiting.subscribe = engine.on_task_ready
+        waiting.subscribe = functools.partial(engine.on_task_ready, reserved=True)
 
     async def start(request: Request) -> Response:
         body = await body_of(request)
@@ -263,7 +269,8 @@ def create_app(
         if wait == 0:
             grant = await run_in_threadpool(claimed)
         else:
-            with waiting.waiting(states, labels) as ready:
+            holder = await run_in_threadpool(lambda: on(request).holder_for(supervisor))
+            with waiting.waiting(states, labels, holder=holder) as ready:
                 grant = await run_in_threadpool(claimed)
                 if grant is None and await _woken(ready, request, wait):
                     grant = await run_in_threadpool(claimed)

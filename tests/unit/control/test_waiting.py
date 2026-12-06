@@ -25,9 +25,11 @@ def test_close_does_not_deadlock_while_the_same_thread_holds_the_set() -> None:
 
 
 def test_the_set_hears_ready_only_while_claims_wait() -> None:
-    subscribed: list[Callable[[str, Mapping[str, str]], None]] = []
+    subscribed: list[Callable[[str, Mapping[str, str], str | None], None]] = []
 
-    def subscribe(callback: Callable[[str, Mapping[str, str]], None]) -> Callable[[], None]:
+    def subscribe(
+        callback: Callable[[str, Mapping[str, str], str | None], None],
+    ) -> Callable[[], None]:
         subscribed.append(callback)
         return lambda: subscribed.remove(callback)
 
@@ -57,3 +59,34 @@ def test_a_waiter_with_labels_wakes_only_for_matching_labels() -> None:
             return other, ready.is_set()
 
     assert asyncio.run(main()) == (False, True)
+
+
+def test_a_waiting_claim_wakes_for_a_task_reserved_for_its_holder_and_for_an_open_task() -> None:
+    waiting = WaitingClaims()
+
+    async def main() -> tuple[bool, bool]:
+        with waiting.waiting(["review"], holder="h1") as ready:
+            waiting.ready("review", {}, "h1")
+            await asyncio.sleep(0.05)
+            reserved = ready.is_set()
+            ready.clear()
+            waiting.ready("review", {}, None)
+            await asyncio.sleep(0.05)
+            return reserved, ready.is_set()
+
+    assert asyncio.run(main()) == (True, True)
+
+
+def test_a_waiting_claim_is_not_woken_by_a_task_reserved_for_another_holder() -> None:
+    waiting = WaitingClaims()
+
+    async def main() -> tuple[bool, bool]:
+        with (
+            waiting.waiting(["review"], holder="h1") as mine,
+            waiting.waiting(["review"]) as nameless,
+        ):
+            waiting.ready("review", {}, "h2")
+            await asyncio.sleep(0.05)
+            return mine.is_set(), nameless.is_set()
+
+    assert asyncio.run(main()) == (False, False)

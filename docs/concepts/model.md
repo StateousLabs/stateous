@@ -46,7 +46,7 @@ Two states are Stateous's own. `START` is where each token begins, and `END` is 
 
 What happened in a state, for example `passed` or `failed`. Only an event moves a token. Its name and its payload say why the token moved.
 
-Stateous has three events of its own: `timeout`, `error` and `joined`. Your transitions use them by name. You cannot declare them, and you cannot fire them.
+Stateous has seven events of its own: `timeout`, `error`, `joined`, `holder_quiet`, `holder_back`, `holder_lost` and `run_limit`. Your transitions use them by name. You cannot declare them, and you cannot fire them.
 
 ### transition
 
@@ -70,7 +70,7 @@ The data of one event, for example the numbers of tests that passed and failed. 
 
 ### task
 
-"Do state S for token T". The control plane queues one task each time a token enters a state. A supervisor claims the task and runs its routine.
+"Do state S for token T". The control plane queues one task each time a token enters a state. A supervisor claims the task and runs its routine. A task is **reserved** when only one holder may claim it. See [Holders](holders.md).
 
 ### holder
 

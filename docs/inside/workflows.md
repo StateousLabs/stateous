@@ -187,10 +187,10 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 1. The supervisor makes a request id, and sends `POST /tasks/claim` with its name, its states, the id and `wait`.
 2. The control plane works out the holder of the call: the supervisor name, or what `holder_of` returns. A bad holder id is refused before anything changes.
 3. If the id repeats the supervisor's last claim, and its holder still holds that attempt, the control plane gives the same task again. It renews the lease.
-4. Else it looks at the 20 oldest queued tasks of these states whose tokens are active. On Postgres, it skips a task whose token is locked by a different request.
-5. It marks the task `claimed`, and records its holder and the time. It adds 1 to its attempt, and sets a lease of 2 minutes.
+4. Else it looks at 20 tasks of these states whose tokens are active. It takes those reserved for the claim's holder first, then the queued ones. Each group is oldest first. A task reserved for another holder is never a candidate. On Postgres, it skips a task whose token is locked by a different request.
+5. It marks the task `claimed`, and records its holder and the time. A reserved task loses its reservation. It adds 1 to its attempt, and sets a lease of 2 minutes.
 6. It keeps the request id and the task in the table `claims`.
-7. It answers the grant: the task, with the token's context and the routine's memory.
+7. It answers the grant: the task, with the token's context, the routine's memory and `reserved`.
 8. The supervisor runs the routine of the state. After a lost answer, it sends the claim again with the same id.
 
 **Actors**
@@ -214,7 +214,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 | | Fields |
 |---|---|
 | In | `supervisor`, `states` (a child's state is `<workflow>/<state>`), `request`. |
-| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`). `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. |
+| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`), `reserved`. `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. |
 
 ## Heartbeat
 

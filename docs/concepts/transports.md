@@ -36,6 +36,8 @@ For any other wire, `CallingTransport` needs one function: send a `Call`, give b
 
 **Claims that wait.** A claim can wait up to 30 seconds at the control plane for a task. The control plane wakes it when a task is ready. So a supervisor does not have to poll. `ControlPlane.on_task_ready` tells your own code when a task is ready, with its state and its token's labels. Use it, for example, to publish to a queue for that tenant.
 
+A task can be reserved for one holder (see [Holders](holders.md)). A callback with two arguments hears it like any task. Use `on_task_ready(callback, reserved=True)` to get a third argument, `reserved_for`: the holder that only may claim the task, or `None` for an open task. Publish a reserved task to that holder only.
+
 ## Example
 
 A transport over a queue, in a few lines. The `send` function is yours:

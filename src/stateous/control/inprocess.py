@@ -21,7 +21,8 @@ class InProcess(CallingTransport):
     def __init__(self, plane: ControlPlane, *, caller: object = None) -> None:
         """`caller` goes to the plane's authorizer with each call."""
         self.plane = plane
-        self._waiting = WaitingClaims(plane.on_task_ready)
+        self._caller = caller
+        self._waiting = WaitingClaims(lambda hear: plane.on_task_ready(hear, reserved=True))
 
         async def send(call: Call) -> Reply:
             return await asyncio.to_thread(lambda: answer(plane, call, caller=caller))
@@ -40,7 +41,8 @@ class InProcess(CallingTransport):
         """A task of one of `states`, or None after up to `wait` seconds."""
         if wait <= 0:
             return await super().claim(supervisor, states, request=request, labels=labels)
-        with self._waiting.waiting(states, labels) as ready:
+        holder = self.plane.holder_for(supervisor, caller=self._caller)
+        with self._waiting.waiting(states, labels, holder=holder) as ready:
             grant = await super().claim(supervisor, states, request=request, labels=labels)
             if grant is not None:
                 return grant

@@ -27,6 +27,7 @@ from sqlalchemy import (
     ColumnElement,
     Connection,
     and_,
+    case,
     create_engine,
     delete,
     event,
@@ -96,7 +97,7 @@ may take it."""
 RENEW_EVERY = timedelta(seconds=10)
 """`keep_serving` writes `since` again when it is older than this."""
 
-ReadyCallback = Callable[[str, Mapping[str, str]], None]
+ReadyCallback = Callable[[str, Mapping[str, str], str | None], None]
 """Called with a state, as a claim names it, and the labels of the task's token."""
 
 DEFAULT_NAMESPACE = "stateous"
@@ -533,10 +534,12 @@ class Store:
                     row = tx.token(str(data["token"]))
                     labels = {} if row is None else dict(row.labels)
             found = {str(key): str(value) for key, value in dict(labels).items()}
+            reserved_for = data.get("reserved_for")
+            reserved_for = None if reserved_for is None else str(reserved_for)
         except (ValueError, KeyError, TypeError, AttributeError):
             log.warning("a task-ready notice that cannot be read was skipped")
             return
-        self._ready(state, found)
+        self._ready(state, found, reserved_for)
 
     def _take_shared(self) -> bool:
         """Replicas: hold the serving lock in shared mode for life, on a connection set
@@ -631,13 +634,13 @@ class Store:
             )
             yield tx
         # Committed: say which states have a task that can be claimed now.
-        for state, labels in tx.readied:
-            self._ready(state, labels)
+        for state, labels, reserved_for in tx.readied:
+            self._ready(state, labels, reserved_for)
 
-    def _ready(self, state: str, labels: Mapping[str, str]) -> None:
+    def _ready(self, state: str, labels: Mapping[str, str], reserved_for: str | None) -> None:
         for callback in list(self._on_ready):
             try:
-                callback(state, labels)
+                callback(state, labels, reserved_for)
             except Exception as error:  # a hook must not fail the change
                 log.error(
                     "a task-ready callback failed (%s)",
@@ -645,8 +648,9 @@ class Store:
                 )
 
     def on_ready(self, callback: ReadyCallback) -> Callable[[], None]:
-        """Call `callback(state, labels)` after each commit that makes a task of
-        `state` claimable. Returns the function that removes the callback."""
+        """Call `callback(state, labels, reserved_for)` after each commit that makes a
+        task of `state` claimable; `reserved_for` is the holder that only may claim it,
+        or None for an open task. Returns the function that removes the callback."""
         self._on_ready.append(callback)
 
         def remove() -> None:
@@ -700,9 +704,10 @@ class Transaction:
         """Whether `notify` writes: the store's `notices_on`."""
         self._channel = channel
         self._holder = holder
-        self.readied: list[tuple[str, dict[str, str]]] = []
+        self.readied: list[tuple[str, dict[str, str], str | None]] = []
         """The states, as a claim names them, whose task became claimable here, with
-        the labels of the task's token."""
+        the labels of the task's token and the holder the task is reserved for (None:
+        any holder)."""
         self._locks = session.get_bind().dialect.name == "postgresql"
         self._locked: set[str] = set()
         self._families: dict[str, str] = {}
@@ -797,22 +802,33 @@ class Transaction:
         )
         self._session.flush()
 
-    def ready(self, state: str, labels: Mapping[str, str], *, token: str = "") -> None:
+    def ready(
+        self,
+        state: str,
+        labels: Mapping[str, str],
+        *,
+        token: str = "",
+        reserved_for: str | None = None,
+    ) -> None:
         """A task of `state` (`<workflow>/<state>` for a child), of a token with
-        `labels`, can be claimed once this transaction commits."""
-        entry = (state, dict(labels))
+        `labels`, can be claimed once this transaction commits; with `reserved_for`,
+        by that holder only."""
+        entry = (state, dict(labels), reserved_for)
         if entry in self.readied:
             return
         self.readied.append(entry)
         if self._channel is not None:
             # Sent with the commit, or not at all: the other replicas hear it then.
-            payload = json.dumps(
-                {"state": state, "labels": dict(labels), "from": self._holder},
-                ensure_ascii=False,
-            )
+            heard: dict[str, Any] = {"state": state, "labels": dict(labels), "from": self._holder}
+            if reserved_for is not None:
+                heard["reserved_for"] = reserved_for
+            payload = json.dumps(heard, ensure_ascii=False)
             if len(payload.encode("utf-8")) > NOTIFY_MOST:
                 # Too long for Postgres: the listeners read the token's labels instead.
-                payload = json.dumps({"state": state, "token": token, "from": self._holder})
+                heard = {"state": state, "token": token, "from": self._holder}
+                if reserved_for is not None:
+                    heard["reserved_for"] = reserved_for
+                payload = json.dumps(heard)
             self._session.execute(
                 text("SELECT pg_notify(:channel, :payload)"),
                 {"channel": self._channel, "payload": payload},
@@ -919,6 +935,36 @@ class Transaction:
     def add_token(self, row: tables.Token) -> None:
         self._session.add(row)
         self._session.flush()
+
+    def count_holder(self, holder: str, labels: dict[str, str]) -> int:
+        """How many tasks `holder` has now whose token has each of `labels`: claimed or
+        waiting with that holder, or reserved for it."""
+        query = (
+            select(func.count())
+            .select_from(tables.Task)
+            .join(tables.Token, tables.Token.token == tables.Task.token)
+            .where(
+                or_(
+                    and_(
+                        tables.Task.status.in_(("claimed", "waiting")), tables.Task.holder == holder
+                    ),
+                    and_(tables.Task.status == "reserved", tables.Task.reserved_for == holder),
+                ),
+                *with_labels(labels),
+            )
+        )
+        return self._session.scalar(query) or 0
+
+    def latest_holder(self, token: str, state: str) -> str | None:
+        """The holder of the token's latest task of `state` (any visit, any attempt): the
+        holder of its last claim. None when the token has no task of `state`, or its
+        latest one was never claimed."""
+        return self._session.scalar(
+            select(tables.Task.holder)
+            .where(tables.Task.token == token, tables.Task.state == state)
+            .order_by(tables.Task.id.desc())
+            .limit(1)
+        )
 
     def count_claimed(self, labels: dict[str, str]) -> int:
         """How many tasks are claimed now whose token has each of `labels`."""
@@ -1101,13 +1147,13 @@ class Transaction:
         return self._session.get(tables.Task, task_id, populate_existing=True)
 
     def open_tasks(self, token: str) -> list[tables.Task]:
-        """The token's tasks that are queued, claimed or waiting."""
+        """The token's tasks that are queued, reserved, claimed or waiting."""
         return list(
             self._session.scalars(
                 select(tables.Task)
                 .where(
                     tables.Task.token == token,
-                    tables.Task.status.in_(("queued", "claimed", "waiting")),
+                    tables.Task.status.in_(("queued", "reserved", "claimed", "waiting")),
                 )
                 .order_by(tables.Task.id)
             )
@@ -1119,20 +1165,22 @@ class Transaction:
         holder: str,
         states: Collection[str],
         labels: dict[str, str] | None = None,
-    ) -> tables.Task | None:
-        """Claim the oldest queued task of one of `states` whose token is active and
-        not busy. `<state>` names a state of the main workflow; `<workflow>/<state>`
-        names a state of a child workflow. Two supervisors never take the same task."""
+    ) -> tuple[tables.Task, bool] | None:
+        """Claim a task of one of `states` whose token is active and not busy: first
+        one reserved for `holder`, then an open one, the oldest first. `<state>` names a
+        state of the main workflow; `<workflow>/<state>` names a state of a child
+        workflow. A task reserved for another holder is never taken. Two supervisors
+        never take the same task. The bool: the task was reserved before this claim."""
         candidates = self._session.execute(
             select(tables.Task.id, tables.Task.token)
             .join(tables.Token, tables.Token.token == tables.Task.token)
             .where(
-                tables.Task.status == "queued",
-                _served(states),
                 tables.Token.status == "active",  # a paused token's task waits
                 *with_labels(labels),
+                _served(states),
+                _claimable_by(holder),
             )
-            .order_by(tables.Task.id)
+            .order_by(case((tables.Task.status == "reserved", 0), else_=1), tables.Task.id)
             .limit(CANDIDATES)
         ).all()
         for task_id, token in candidates:
@@ -1140,12 +1188,22 @@ class Transaction:
                 continue  # its token is busy; the task is there next time
             task = self._session.get(tables.Task, task_id, populate_existing=True)
             row = self._session.get(tables.Token, token, populate_existing=True)
-            if task is None or task.status != "queued" or row is None or row.status != "active":
+            if (
+                task is None
+                or row is None
+                or row.status != "active"
+                or not (
+                    task.status == "queued"
+                    or (task.status == "reserved" and task.reserved_for == holder)
+                )
+            ):
                 continue  # it changed after the first read
+            reserved = task.status == "reserved"
             task.status, task.claimed_by = "claimed", supervisor
             task.holder, task.claimed_at = holder, self.now
+            task.reserved_for = None
             task.attempt += 1
-            return task
+            return task, reserved
         return None
 
     def last_claim(self, supervisor: str) -> tables.Claim:
@@ -1206,14 +1264,18 @@ class Transaction:
         return set(renewed)
 
     def current_holders(self, tokens: Collection[str]) -> dict[str, str]:
-        """The holder of each token in `tokens` whose task is claimed or waiting now."""
+        """The holder of each token in `tokens` whose task is claimed, waiting or reserved
+        now: the holder of a reserved task is the one it is reserved for."""
         if not tokens:
             return {}
+        holder = case(
+            (tables.Task.status == "reserved", tables.Task.reserved_for), else_=tables.Task.holder
+        )
         rows = self._session.execute(
-            select(tables.Task.token, tables.Task.holder).where(
+            select(tables.Task.token, holder).where(
                 tables.Task.token.in_(sorted(tokens)),
-                tables.Task.status.in_(("claimed", "waiting")),
-                tables.Task.holder.is_not(None),
+                tables.Task.status.in_(("claimed", "waiting", "reserved")),
+                holder.is_not(None),
             )
         )
         return {token: holder for token, holder in rows if holder is not None}
@@ -1390,6 +1452,14 @@ def _free(row: tables.ControlPlane, holder: str, now: datetime) -> bool:
     if row.serving is None or row.serving == holder or row.since is None:
         return True
     return row.since + SERVING_LEASE < now
+
+
+def _claimable_by(holder: str) -> ColumnElement[bool]:
+    """The tasks `holder` may take: the open ones, and those reserved for it."""
+    return or_(
+        tables.Task.status == "queued",
+        and_(tables.Task.status == "reserved", tables.Task.reserved_for == holder),
+    )
 
 
 def _served(states: Collection[str]) -> ColumnElement[bool]:

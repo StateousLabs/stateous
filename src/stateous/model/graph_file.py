@@ -101,14 +101,14 @@ def _refuse_bad_settings(document: dict[str, Any]) -> None:
     if not isinstance(children, dict):
         raise GraphFileError("the graph file's 'workflows' is not an object")
     workflows = cast("dict[str, Any]", children)
-    _refuse_bad_states(document["states"], set(workflows))
+    _refuse_bad_states(document["states"], set(workflows), document["workflow"])
     _refuse_bad_events(document["events"])
     for name, body in workflows.items():
         found = cast("dict[str, Any]", body) if isinstance(body, dict) else {}
         for key in CHILD_REQUIRED:
             if key not in found:
                 raise GraphFileError(f"the graph file's workflow {name!r} has no {key!r}")
-        _refuse_bad_states(found["states"], set(workflows))
+        _refuse_bad_states(found["states"], set(workflows), name)
         _refuse_bad_events(found["events"])
 
 
@@ -125,14 +125,36 @@ def _refuse_bad_events(events: Any) -> None:
             )
 
 
-def _refuse_bad_states(states: Any, workflows: set[str]) -> None:
-    """The checks of `_refuse_bad_settings` for one workflow's states."""
+def _refuse_bad_same_holder_of(
+    name: str, settings: dict[str, Any], states: dict[str, Any], workflow: str
+) -> None:
+    """`same_holder_of` names another state of the same body, one with a routine."""
+    if "same_holder_of" not in settings:
+        return
+    named: Any = settings["same_holder_of"]
+    found: Any = states.get(named) if isinstance(named, str) else None
+    if (
+        not isinstance(named, str)
+        or named == name
+        or not isinstance(found, dict)
+        or "parallel" in cast("dict[str, Any]", found)
+    ):
+        raise GraphFileError(
+            f"the graph file's state {name!r}: same_holder_of must name another state "
+            f"of {workflow!r} with a routine"
+        )
+
+
+def _refuse_bad_states(states: Any, workflows: set[str], workflow: str) -> None:
+    """The checks of `_refuse_bad_settings` for one workflow's states; `workflow` is
+    its name."""
     if not isinstance(states, dict):
         raise GraphFileError("the graph file's 'states' is not an object")
     for name, options in cast("dict[str, Any]", states).items():
         if not isinstance(options, dict):
             raise GraphFileError(f"the graph file's state {name!r} is not an object")
         settings = cast("dict[str, Any]", options)
+        _refuse_bad_same_holder_of(name, settings, cast("dict[str, Any]", states), workflow)
         timeout = settings.get("timeout")
         if timeout is not None and (problem := duration_problem(timeout)):
             raise GraphFileError(f"the graph file's state {name!r}: {problem}")

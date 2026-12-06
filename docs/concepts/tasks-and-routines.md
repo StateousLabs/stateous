@@ -15,7 +15,7 @@ A task is the unit of work that crosses from the control plane to a supervisor. 
 A task goes through these steps:
 
 1. **Queue.** When a token enters a state, the control plane queues one task for it, in the same transaction.
-2. **Claim.** A supervisor asks for a task of the states that it serves. The control plane gives it the oldest queued task of an active token. The task is now claimed, and its attempt number goes up by 1.
+2. **Claim.** A supervisor asks for a task of the states that it serves. The control plane gives it a task of an active token: first a task reserved for its holder, then the oldest queued task. The task is now claimed, and its attempt number goes up by 1.
 3. **Lease.** A claimed task has a lease of 2 minutes. While the lease runs, no other supervisor can get the task.
 4. **Heartbeat.** While the routine runs, the supervisor sends a heartbeat every 30 seconds. One heartbeat names all of its running tasks, and it renews their leases.
 5. **Report.** The routine returns, and the supervisor reports the outcome. An event moves the token, and the task is done.
@@ -37,6 +37,9 @@ These are the statuses of a task:
 ```mermaid
 stateDiagram-v2
     [*] --> queued: the token enters the state
+    [*] --> reserved: the state has same_holder_of
+    reserved --> claimed: its holder claims it
+    reserved --> cancelled: the token leaves the state
     queued --> claimed: a supervisor claims it
     claimed --> done: report of an event
     claimed --> waiting: the routine returns None
