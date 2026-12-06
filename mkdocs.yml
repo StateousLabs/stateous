@@ -7,7 +7,7 @@ edit_uri: edit/main/docs/
 docs_dir: docs
 site_dir: site
 
-# Only these pages are published: index.md, getting-started.md and four folders.
+# Only these pages are published: index.md, getting-started.md and five folders.
 # The rule also applies to the files of the theme, so it lets the assets/ folder in.
 # Each other file under docs/ stays local.
 exclude_docs: |
@@ -17,6 +17,7 @@ exclude_docs: |
   /*/
   !/concepts/
   !/how-to/
+  !/examples/
   !/inside/
   !/reference/
   !/assets/
@@ -113,6 +114,8 @@ nav:
       - Embed a control plane: how-to/embed-a-control-plane.md
       - Write a transport: how-to/write-a-transport.md
       - Run replicas: how-to/run-replicas.md
+  - Examples:
+      - Deploys: examples/deploys.md
   - How Stateous works inside:
       - The words inside: inside/words.md
       - The event graph: inside/event-graph.md

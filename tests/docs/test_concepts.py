@@ -270,7 +270,7 @@ NOT_SAID: dict[str, list[str]] = {
     "concepts/context-notes-memory.md": ["`.payload`"],
 }
 """Old sentences that are no longer true."""
-EXAMPLE_FILE = re.compile(r"\A# (sdlc[\w-]*/\w+\.py)\b")
+EXAMPLE_FILE = re.compile(r"\A# ((?:sdlc|deploys|render-farm|expense-approval)[\w-]*/\w+\.py)\b")
 PYTHON = re.compile(r"```python\n(.*?)```", re.DOTALL)
 FOR_THE_SUPERVISOR = {"writes", "schedules"}
 """Methods of `Context` that the supervisor calls, not a routine."""

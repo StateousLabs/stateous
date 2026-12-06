@@ -102,6 +102,7 @@ packages = ["src/stateous"]
 "docs/how-to/embed-a-control-plane.md" = "stateous/skill/references/how-to/embed-a-control-plane.md"
 "docs/how-to/write-a-transport.md" = "stateous/skill/references/how-to/write-a-transport.md"
 "docs/how-to/run-replicas.md" = "stateous/skill/references/how-to/run-replicas.md"
+"docs/examples/deploys.md" = "stateous/skill/references/examples/deploys.md"
 "docs/inside/words.md" = "stateous/skill/references/inside/words.md"
 "docs/inside/event-graph.md" = "stateous/skill/references/inside/event-graph.md"
 "docs/inside/workflows.md" = "stateous/skill/references/inside/workflows.md"
@@ -124,6 +125,7 @@ include = [
     "docs/getting-started.md",
     "docs/concepts",
     "docs/how-to",
+    "docs/examples",
     "docs/inside",
     "docs/reference",
     "mkdocs.yml",
@@ -162,6 +164,8 @@ typeCheckingMode = "strict"
 executionEnvironments = [
     { root = "examples/sdlc" },
     { root = "examples/sdlc-supervisor" },
+    { root = "examples/deploys" },
+    { root = "examples/deploys-supervisor" },
 ]
 
 # CI measures coverage in the Postgres job, which runs every test. The end-to-end tests

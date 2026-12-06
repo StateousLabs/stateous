@@ -123,3 +123,4 @@ timer fired: stuck
 - [Tasks and routines](tasks-and-routines.md): attempts and retries.
 - [Guards](guards.md): guards on the event of a timer.
 - [Write a routine](../how-to/write-a-routine.md): a routine that sets a timer.
+- [Example: deploys](../examples/deploys.md): a run limit on a deploy, and a re-check timer.

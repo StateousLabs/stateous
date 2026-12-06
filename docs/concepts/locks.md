@@ -90,3 +90,4 @@ state = plane.lock("sprint_branch", "s1:acme/api")
 - [Timers and timeouts](timers.md): a timeout counts the wait.
 - [The HTTP API](../reference/http.md): `GET /locks/{name}`.
 - [Limits](../reference/limits.md): the lock key's length.
+- [Example: deploys](../examples/deploys.md): a lock for each environment.

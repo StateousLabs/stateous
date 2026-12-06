@@ -1,0 +1,165 @@
+{
+  "stateous": 1,
+  "workflow": "deploys",
+  "context": "Release",
+  "locks": {
+    "environment": {
+      "key": "{ctx.environment}"
+    }
+  },
+  "states": {
+    "building": {
+      "timeout": "30m",
+      "retries": 1,
+      "emits": [
+        "built"
+      ]
+    },
+    "deploying": {
+      "retries": 1,
+      "emits": [
+        "deployed",
+        "failed"
+      ],
+      "run_limit": "10m",
+      "holds": "environment"
+    },
+    "checking": {
+      "emits": [
+        "healthy",
+        "recheck"
+      ]
+    },
+    "promoting": {
+      "emits": [
+        "promoted"
+      ]
+    },
+    "rolling_back": {
+      "emits": [
+        "rolled_back"
+      ]
+    },
+    "fixing": {
+      "emits": [
+        "fixed"
+      ]
+    }
+  },
+  "events": {
+    "built": {},
+    "deployed": {},
+    "failed": {},
+    "healthy": {},
+    "recheck": {},
+    "promoted": {},
+    "rolled_back": {},
+    "fixed": {}
+  },
+  "transitions": [
+    {
+      "from": "__start__",
+      "to": "building"
+    },
+    {
+      "from": "building",
+      "to": "deploying",
+      "on": "built"
+    },
+    {
+      "from": "deploying",
+      "to": "checking",
+      "on": "deployed"
+    },
+    {
+      "from": "deploying",
+      "to": "deploying",
+      "on": "failed",
+      "when": "count('failed') < 3"
+    },
+    {
+      "from": "deploying",
+      "to": "fixing",
+      "on": "failed",
+      "otherwise": true
+    },
+    {
+      "from": "deploying",
+      "to": "fixing",
+      "on": "error"
+    },
+    {
+      "from": "deploying",
+      "to": "fixing",
+      "on": "run_limit"
+    },
+    {
+      "from": "fixing",
+      "to": "deploying",
+      "on": "fixed"
+    },
+    {
+      "from": "checking",
+      "to": "promoting",
+      "on": "healthy",
+      "when": "ctx['environment'] == 'staging'"
+    },
+    {
+      "from": "checking",
+      "to": "__end__",
+      "on": "healthy",
+      "otherwise": true
+    },
+    {
+      "from": "checking",
+      "to": "checking",
+      "on": "recheck",
+      "when": "count('recheck') < 2"
+    },
+    {
+      "from": "checking",
+      "to": "rolling_back",
+      "on": "recheck",
+      "otherwise": true
+    },
+    {
+      "from": "promoting",
+      "to": "deploying",
+      "on": "promoted"
+    },
+    {
+      "from": "rolling_back",
+      "to": "__end__",
+      "on": "rolled_back"
+    }
+  ],
+  "schemas": {
+    "Release": {
+      "properties": {
+        "service": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "environment": {
+          "default": "staging",
+          "type": "string"
+        },
+        "flaky": {
+          "default": 0,
+          "type": "integer"
+        },
+        "unhealthy": {
+          "default": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "service",
+        "version"
+      ],
+      "type": "object"
+    }
+  }
+}

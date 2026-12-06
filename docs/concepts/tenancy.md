@@ -140,3 +140,4 @@ A supervisor of user `u42` then claims with `labels={"user": "u42"}`, and its re
 - [Transports](transports.md): how the caller reaches the control plane.
 - [Embed a control plane](../how-to/embed-a-control-plane.md): `ControlPlane` in your service.
 - [The Python API](../reference/python.md): `Forbidden`, `Action` and `Authorize`.
+- [Example: deploys](../examples/deploys.md): at most two deploys at once for an organisation.

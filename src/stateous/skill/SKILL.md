@@ -133,6 +133,7 @@ To run the workflow for real, run `stateous serve` and `stateous supervise`. Rea
 - `references/how-to/embed-a-control-plane.md`: Embed a control plane.
 - `references/how-to/write-a-transport.md`: Write a transport.
 - `references/how-to/run-replicas.md`: Run replicas.
+- `references/examples/deploys.md`: Example: deploys.
 - `references/inside/words.md`: The words inside.
 - `references/inside/event-graph.md`: The event graph.
 - `references/inside/workflows.md`: The internal workflows.
