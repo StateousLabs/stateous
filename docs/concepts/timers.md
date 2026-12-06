@@ -12,13 +12,14 @@ A routine cannot wait for hours, because a supervisor can stop. So the control p
 
 ## How it works
 
-There are three kinds of timer. They work in the same way.
+There are four kinds of timer. They work in the same way.
 
 | Kind | Who sets it | When | Its event |
 |---|---|---|---|
 | timeout | The state, with `timeout="6h"` | When the token enters the state | `timeout`, an event of Stateous |
 | timer | A routine, with `ctx.schedule(event, after="10m")` | When the routine's outcome is saved | An event of your workflow |
 | run limit | The state, with `run_limit="60m"` | When a supervisor claims the task | `run_limit`, an event of Stateous |
+| release | A caller, with `release_holder(token, at=...)` | When the call is made | `holder_lost`, an event of Stateous |
 
 A duration is a whole number and one unit: `30s`, `10m`, `6h` or `2d`. The longest is `3650d`.
 

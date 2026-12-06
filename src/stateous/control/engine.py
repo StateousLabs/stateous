@@ -1337,8 +1337,7 @@ class Engine:
         refused. Each token is fired in its own transaction. `check(labels)` raises
         `Forbidden` to refuse a token: it is listed in `refused` and left as it is. A
         token whose state takes no `holder_lost` is listed in `skipped`."""
-        if not 1 <= len(holder) <= SUPERVISOR_LENGTH:
-            raise InvalidArgument(f"a holder is 1 to {SUPERVISOR_LENGTH} characters")
+        check_release_holder(holder)
         wanted = check_labels(labels)
         with self._transaction() as tx:
             tx.add_released(holder, wanted)
@@ -1347,16 +1346,16 @@ class Engine:
             keys = dict.fromkeys(
                 task.token for task in tasks if has_labels(seen.get(task.id, {}), wanted)
             )
-        result = ReleaseAll()
+        found: dict[str, list[str]] = {"released": [], "skipped": [], "refused": []}
         for key in keys:
             outcome = self._release_one(key, holder, check)
-            if outcome == "released":
-                result.released.append(public_id(key))
-            elif outcome == "skipped":
-                result.skipped.append(public_id(key))
-            elif outcome == "refused":
-                result.refused.append(public_id(key))
-        return result
+            if outcome is not None:
+                found[outcome].append(public_id(key))
+        return ReleaseAll(
+            released=tuple(found["released"]),
+            skipped=tuple(found["skipped"]),
+            refused=tuple(found["refused"]),
+        )
 
     @_retried
     def _release_one(
@@ -1973,6 +1972,12 @@ def _check_supervisor(supervisor: str) -> None:
 def _check_request(request: str) -> None:
     if not re.fullmatch(REQUEST_PATTERN, request):
         raise InvalidArgument("a claim's request id is 1 to 64 letters, digits, '.', '_' or '-'")
+
+
+def check_release_holder(holder: str) -> None:
+    """A holder that `release_all` names is 1 to 256 characters."""
+    if not 1 <= len(holder) <= SUPERVISOR_LENGTH:
+        raise InvalidArgument(f"a holder is 1 to {SUPERVISOR_LENGTH} characters")
 
 
 def _release_due(at: datetime) -> datetime:

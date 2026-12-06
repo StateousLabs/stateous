@@ -300,3 +300,29 @@ def test_a_graph_file_with_on_silence_wait_loads() -> None:
     document["states"]["late"] = {"emits": [], "on_silence": "wait"}
 
     assert load_graph(json.dumps(document)) == document
+
+
+def test_a_graph_file_with_a_holder_lost_loop_through_same_holder_of_is_refused() -> None:
+    document: dict[str, Any] = {
+        "stateous": 1,
+        "workflow": "w",
+        "states": {
+            "work": {"emits": ["done"]},
+            "review": {"emits": ["done"], "same_holder_of": "work"},
+        },
+        "events": {"done": {}},
+        "transitions": [
+            {"from": "__start__", "to": "work"},
+            {"from": "work", "to": "review", "on": "done"},
+            {"from": "review", "to": "review", "on": "holder_lost"},
+        ],
+        "schemas": {},
+    }
+
+    with pytest.raises(GraphFileError) as refused:
+        load_graph(json.dumps(document))
+
+    assert str(refused.value) == (
+        "state 'review': its holder_lost transitions can loop back through "
+        "same_holder_of states: review -> review"
+    )

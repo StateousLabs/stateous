@@ -12,6 +12,7 @@ import json
 from typing import Any, cast
 
 from stateous.model.durations import duration_problem
+from stateous.model.holder_loops import holder_lost_loops
 from stateous.model.workflow import SILENCES
 
 FORMAT = 1
@@ -104,6 +105,7 @@ def _refuse_bad_settings(document: dict[str, Any]) -> None:
     workflows = cast("dict[str, Any]", children)
     _refuse_bad_states(document["states"], set(workflows), document["workflow"])
     _refuse_bad_events(document["events"])
+    _refuse_holder_lost_loops(document)
     for name, body in workflows.items():
         found = cast("dict[str, Any]", body) if isinstance(body, dict) else {}
         for key in CHILD_REQUIRED:
@@ -111,6 +113,7 @@ def _refuse_bad_settings(document: dict[str, Any]) -> None:
                 raise GraphFileError(f"the graph file's workflow {name!r} has no {key!r}")
         _refuse_bad_states(found["states"], set(workflows), name)
         _refuse_bad_events(found["events"])
+        _refuse_holder_lost_loops(found)
 
 
 def _refuse_bad_events(events: Any) -> None:
@@ -144,6 +147,28 @@ def _refuse_bad_same_holder_of(
             f"the graph file's state {name!r}: same_holder_of must name another state "
             f"of {workflow!r} with a routine"
         )
+
+
+def _refuse_holder_lost_loops(body: dict[str, Any]) -> None:
+    """The compiler's loop rule, for a hand-written file: `holder_lost` transitions must
+    not loop through states with `same_holder_of`."""
+    states: Any = body.get("states")
+    transitions: Any = body.get("transitions", [])
+    if not isinstance(states, dict) or not isinstance(transitions, list):
+        return
+    order = [
+        name
+        for name, options in cast("dict[str, Any]", states).items()
+        if isinstance(options, dict) and "same_holder_of" in cast("dict[str, Any]", options)
+    ]
+    edges: list[tuple[str, str]] = []
+    for edge in cast("list[Any]", transitions):
+        if isinstance(edge, dict):
+            found = cast("dict[str, Any]", edge)
+            if found.get("on") == "holder_lost":
+                edges.append((str(found.get("from")), str(found.get("to"))))
+    for problem in holder_lost_loops(order, edges):
+        raise GraphFileError(problem)
 
 
 def _refuse_bad_states(states: Any, workflows: set[str], workflow: str) -> None:

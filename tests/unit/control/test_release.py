@@ -254,7 +254,7 @@ def test_release_all_fires_revoked_on_tokens_with_the_labels_and_lists_released_
 
         result = plane.release_all("h1", labels={"team": "a"})
 
-        assert result == ReleaseAll(released=["T-1"], skipped=["T-2"], refused=[])
+        assert result == ReleaseAll(released=("T-1",), skipped=("T-2",))
         history = [(e.kind, e.data.get("payload")) for e in plane.history("T-1")]
         assert ("event_accepted", {"holder": "h1", "reason": "revoked"}) in history
         assert plane.get("T-1").visit == 2
@@ -271,7 +271,7 @@ def test_release_all_lists_tokens_the_authorizer_refuses_in_refused() -> None:
 
         result = plane.release_all("h1")
 
-        assert result == ReleaseAll(released=["T-1"], skipped=[], refused=["T-2"])
+        assert result == ReleaseAll(released=("T-1",), refused=("T-2",))
         assert plane.get("T-2").visit == 1
         assert lost_of(plane, "T-2") == []
 
@@ -291,7 +291,7 @@ def test_release_all_on_a_paused_token_holds_holder_lost_and_applies_it_on_resum
 
         result = plane.release_all("h1")
 
-        assert result.released == ["T-1"]
+        assert result.released == ("T-1",)
         assert plane.get("T-1").status == "paused"
         assert plane.get("T-1").visit == 1
         plane.resume("T-1")
@@ -340,15 +340,27 @@ def test_entering_a_same_holder_of_state_for_a_released_holder_fires_holder_lost
 
     with plane_of(Clock(), authorize) as plane:
         grant = start_claimed(plane, "T-1", "h1")
-        assert plane.release_all("h1").refused == ["T-1"]  # remembered, token not changed
+        assert plane.release_all("h1").refused == ("T-1",)  # remembered, token not changed
 
         plane.report(grant.task, DONE, supervisor="h1")  # work -> review, reserved for h1
 
-        history = [e.kind for e in plane.history("T-1")]
-        assert "task_cancelled" in history
+        entries = plane.history("T-1")
+        review = next(
+            e.data["task"]
+            for e in entries
+            if e.kind == "task_queued" and e.data["state"] == "review"
+        )
+        with plane._engine.store.transaction(plane._engine.clock()) as tx:  # pyright: ignore[reportPrivateUsage]
+            task = tx.task(review)
+            assert task is not None
+            assert task.status == "cancelled"
+        order = [(e.kind, e.data.get("task") or e.data.get("event")) for e in entries]
+        assert order.index(("task_cancelled", review)) < order.index(
+            ("event_accepted", "holder_lost")
+        )
         assert lost_of(plane, "T-1") == [{"holder": "h1", "reason": "revoked"}]
         assert plane.get("T-1").state == "work"  # review took holder_lost back to work
-        assert plane.claim("h2", ["review"]) is None  # never queued: review task is cancelled
+        assert plane.claim("h2", ["review"]) is None  # never open to other holders
         assert plane.claim("h2", ["work"]) is not None
 
 
@@ -376,7 +388,7 @@ def test_another_holders_reservation_is_unaffected_by_a_release_all() -> None:
 
     result = engine.release_all("h1")
 
-    assert result.released == ["T-1"]
+    assert result.released == ("T-1",)
     assert engine.get("T-2").holder == "h2"
     grant = engine.claim("h2", ["review"])
     assert grant is not None
@@ -392,7 +404,7 @@ def test_a_silent_released_holder_keeps_its_reservation_at_silence() -> None:
 
     with plane_of(clock, authorize, on_silence="wait") as plane:
         start_claimed(plane, "T-1", "h1")
-        assert plane.release_all("h1").refused == ["T-1"]
+        assert plane.release_all("h1").refused == ("T-1",)
 
         clock.advance(minutes=3)  # past the lease
         plane.tick()
@@ -404,3 +416,36 @@ def test_a_silent_released_holder_keeps_its_reservation_at_silence() -> None:
         grant = plane.claim("h1", ["work"])
         assert grant is not None
         assert grant.reserved is True
+
+
+def test_release_all_on_a_scoped_plane_stores_the_labels_and_the_scope_pairs() -> None:
+    clock = Clock()
+    doc = document()
+    doc["context"] = "C"
+    doc["schemas"] = {"C": {"type": "object", "properties": {}}}
+    with ControlPlane(
+        doc, database="sqlite://", migrate=True, now=clock, scope=["tenant"]
+    ) as plane:
+        plane.release_all("h1", labels={"team": "x"}, scope={"tenant": "a"})
+
+        def released(labels: dict[str, str]) -> bool:
+            with plane._engine.store.transaction(clock()) as tx:  # pyright: ignore[reportPrivateUsage]
+                return tx.released("h1", labels)
+
+        assert released({"tenant": "a", "team": "x"})
+        assert not released({"tenant": "a"})  # the row keeps the given labels
+        assert not released({"team": "x"})  # and the scope pair
+        assert not released({"tenant": "b", "team": "x"})
+
+
+def test_release_all_checks_the_holder_before_the_scope_of_its_labels() -> None:
+    doc = document()
+    doc["context"] = "C"
+    doc["schemas"] = {"C": {"type": "object", "properties": {}}}
+    with (
+        ControlPlane(
+            doc, database="sqlite://", migrate=True, now=Clock(), scope=["tenant"]
+        ) as plane,
+        pytest.raises(InvalidArgument),
+    ):
+        plane.release_all("", labels={"tenant": "b"}, scope={"tenant": "a"})

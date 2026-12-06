@@ -14,6 +14,7 @@ from collections.abc import Iterable, Iterator
 from pydantic import BaseModel, PydanticUserError
 
 from stateous.compiler.exclusive import Where, check
+from stateous.model.holder_loops import holder_lost_loops
 from stateous.model.workflow import (
     END,
     ERROR,
@@ -300,44 +301,14 @@ def _path_avoiding(flow: Workflow, target: State, named: State) -> str | None:
 
 
 def _holder_lost_loops(flow: Workflow) -> Iterable[str]:
-    """No cycle of `holder_lost` transitions (every target, guarded or not) passes only
-    through states with `same_holder_of`: a released holder could make the token move
-    without end."""
-    bound = {name for name, state in flow.states.items() if state.same_holder_of is not None}
-    after: dict[str, list[str]] = {name: [] for name in bound}
-    for edge in flow.transitions:
-        if (
-            edge.event.name == HOLDER_LOST
-            and edge.source.name in bound
-            and edge.target.name in bound
-        ):
-            after[edge.source.name].append(edge.target.name)
-    order = [name for name in flow.states if name in bound]  # declaration order
-    for index, first in enumerate(order):
-        # Only the states declared at or after `first`: each cycle is found once, from
-        # its earliest member.
-        later = set(order[index:])
-        cycle = _cycle_back_to(first, {n: [t for t in after[n] if t in later] for n in later})
-        if cycle is not None:
-            yield (
-                f"state {first!r}: its holder_lost transitions can loop back through "
-                f"same_holder_of states: {' -> '.join(cycle)}"
-            )
-
-
-def _cycle_back_to(first: str, after: dict[str, list[str]]) -> list[str] | None:
-    """A path `first -> ... -> first` along `after`, or None."""
-    seen: set[str] = set()
-    paths: list[list[str]] = [[first]]
-    while paths:
-        path = paths.pop(0)
-        for nxt in after[path[-1]]:
-            if nxt == first:
-                return [*path, first]
-            if nxt not in seen:
-                seen.add(nxt)
-                paths.append([*path, nxt])
-    return None
+    """The `holder_lost` loop rule (see `holder_loops`)."""
+    order = [name for name, state in flow.states.items() if state.same_holder_of is not None]
+    edges = [
+        (edge.source.name, edge.target.name)
+        for edge in flow.transitions
+        if edge.event.name == HOLDER_LOST
+    ]
+    return holder_lost_loops(order, edges)
 
 
 def _start_fallback(child: Workflow) -> Iterable[str]:

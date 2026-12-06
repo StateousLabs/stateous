@@ -34,6 +34,7 @@ from stateous.control.engine import (
     Token,
     check_holder,
     check_limit,
+    check_release_holder,
     check_start_key,
     utcnow,
 )
@@ -413,6 +414,7 @@ class ControlPlane:
         release: until the holder claims again in that scope, a reservation for it on
         such a token is refused. The authorizer checks `release` once for each token;
         a refused token is listed in `refused` and left as it is."""
+        check_release_holder(holder)
         wanted = self._with_scope(labels, self._scope(scope, caller))
         if wanted is None:  # the labels name another scope: no token can match
             return ReleaseAll()

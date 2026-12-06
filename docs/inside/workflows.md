@@ -215,7 +215,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 | | Fields |
 |---|---|
 | In | `supervisor`, `states` (a child's state is `<workflow>/<state>`), `request`. |
-| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`), `reserved`. `holders.last_contact`. `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. `timers`: a row of kind `run_limit`, for a state with a run limit. |
+| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`), `reserved`. `holders.last_contact`. `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. `timers`: a row of kind `run_limit`, for a state with a run limit. `released_holders`: the rows of the holder for these labels are deleted. |
 
 ## Heartbeat
 
@@ -352,7 +352,7 @@ Scheduled. Each tick of the clock of [Serve](#serve) looks for pending timers th
 2. For each timer, in its own transaction: read it again. Skip it when the token is not active, or when the token left the state and visit of the timer.
 3. For a run limit: skip it, and cancel it, unless the task of the token is still claimed at the attempt that the timer names.
 4. Mark the timer `fired`, and record `timer_fired`.
-5. Route its event as in [Fire an event](#fire-an-event). A run limit goes to the own-event step instead: a transition on `run_limit` takes it; else, or when every guard misses, record `event_dropped` with the reason, and the token stays.
+5. Route its event as in [Fire an event](#fire-an-event). A run limit and a release go to the own-event step instead. A release reads the task's holder again, and sends `holder_lost`. A transition takes the event; else, or when every guard misses, record `event_dropped` with the reason, and the token stays.
 6. When the event cannot move the token: a timeout fails the token. A routine's timer records the refusal, and the token stays.
 
 **Actors**
@@ -375,7 +375,7 @@ Scheduled. Each tick of the clock of [Serve](#serve) looks for pending timers th
 
 | | Fields |
 |---|---|
-| In | `timers`: `token`, `state`, `visit`, `event`, `payload`, `due_at`, `kind` (`timeout`, `timer`, `run_limit` or `release`). For a run limit, `payload` is `holder` and `attempt`. |
+| In | `timers`: `token`, `state`, `visit`, `event`, `payload`, `due_at`, `kind` (`timeout`, `timer`, `run_limit` or `release`). For a run limit, `payload` is `holder` and `attempt`. For a release, it is `holder` and `reason`; `tasks`: `holder`, read again when it fires. |
 | Out | `timers.status` (`fired`). The token's move. |
 
 ## Holder goes quiet
