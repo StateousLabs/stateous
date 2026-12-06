@@ -79,6 +79,9 @@ about a minute, and a statement on it fails and does not wait for ever."""
 TOKEN_LOCK = "token:"
 """The start of each token's advisory-lock key: `token:<id in lower case>`."""
 
+LOCK_KEY_LOCK = "lock:"
+"""The start of the advisory-lock key of a lock key: `lock:<scope>/<name>/<key>`."""
+
 NOTICE_LOCK = "notice:"
 """The start of the advisory-lock key of a family's notices: `notice:<top token id in
 lower case>`."""
@@ -690,6 +693,15 @@ class Transaction:
     deliverer holds (`SKIP LOCKED`), so it never waits for a deliverer either. SQLite
     takes one writer at a time and needs no locks.
 
+    A lock of a workflow (`flow.lock`) has a lock of its own for each key
+    (`lock_key_lock`): its row and its queue change only under it. A transaction takes
+    a lock-key lock only after its one family lock, and a move that releases one key
+    and takes another takes both first, in sorted order of `(name, key)`. A release
+    never grants the lock to a waiter of another family in the same transaction: the
+    engine grants it in a transaction of its own, after the commit, which takes the
+    waiter's family lock first and the lock-key lock after it. So no transaction ever
+    waits for a second family lock.
+
     A heartbeat changes task rows without a token lock, in the order of their ids. A
     change to a family can change the tasks of several children in another order.
     Then Postgres finds a deadlock and stops one transaction. The engine runs a
@@ -719,6 +731,10 @@ class Transaction:
         any holder)."""
         self._locks = session.get_bind().dialect.name == "postgresql"
         self._locked: set[str] = set()
+        self._key_locks: set[str] = set()
+        self.freed: list[tuple[str, str, str]] = []
+        """(scope, name, key) of each lock released here; the engine grants them after the
+        commit."""
         self._families: dict[str, str] = {}
         """Token id -> the id of its top token, as `family` found it or `adopt` set it."""
 
@@ -767,9 +783,21 @@ class Transaction:
 
     # ── ledger ──────────────────────────────────────────────────────────
 
-    def append(self, token: str, kind: str, /, *, key: str | None = None, **data: Any) -> int:
+    def append(
+        self,
+        token: str,
+        kind: str,
+        /,
+        *,
+        key: str | None = None,
+        fields: Mapping[str, Any] | None = None,
+        **data: Any,
+    ) -> int:
         """Record one entry. Returns its seq: the next number for this token. `token`
-        and `kind` are positional only, so `data` can have a key `token` too."""
+        and `kind` are positional only, so `data` can have a key `token` too. `key` is
+        the entry's idempotency key; `fields` are data whose names `key` and `fields`
+        cannot be keywords."""
+        data = {**(fields or {}), **data}
         self.lock_token(token)
         last = self._session.scalar(
             select(func.max(tables.LedgerEntry.seq)).where(tables.LedgerEntry.token == token)
@@ -1181,11 +1209,12 @@ class Transaction:
     def open_tasks(
         self, token: str, kind: Literal["state", "collect"] | None = None
     ) -> list[tables.Task]:
-        """The token's tasks that are queued, reserved, claimed or waiting. With `kind`:
+        """The token's tasks that are queued, reserved, claimed, waiting or waiting for a
+        lock (`lock_wait`). With `kind`:
         state tasks or collector tasks only; None: both."""
         query = select(tables.Task).where(
             tables.Task.token == token,
-            tables.Task.status.in_(("queued", "reserved", "claimed", "waiting")),
+            tables.Task.status.in_(("queued", "reserved", "claimed", "waiting", "lock_wait")),
         )
         if kind is not None:
             query = query.where(tables.Task.kind == kind)
@@ -1244,6 +1273,164 @@ class Transaction:
             task.attempt += 1
             return task, reserved
         return None
+
+    # ── locks ───────────────────────────────────────────────────────────
+
+    def lock_key_lock(self, scope: str, name: str, key: str) -> None:
+        """Postgres: take the lock of one lock key until this transaction ends. Take it
+        only after the family lock, and several in sorted order. SQLite: nothing."""
+        if not self._locks:
+            return
+        found = lock_key(self._namespace, f"{LOCK_KEY_LOCK}{scope}/{name}/{key}")
+        if found in self._key_locks:
+            return
+        self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": found}
+        )
+        self._key_locks.add(found)
+
+    def lock_row(self, scope: str, name: str, key: str) -> tables.Lock | None:
+        """Who holds the lock key now, read again; None: nobody."""
+        return self._session.scalar(
+            select(tables.Lock)
+            .where(tables.Lock.scope == scope, tables.Lock.name == name, tables.Lock.key == key)
+            .execution_options(populate_existing=True)
+        )
+
+    def add_lock(self, scope: str, name: str, key: str, token: str) -> None:
+        self._session.add(tables.Lock(scope=scope, name=name, key=key, token=token, since=self.now))
+        self._session.flush()
+
+    def delete_lock(self, row: tables.Lock) -> None:
+        self._session.delete(row)
+        self._session.flush()
+
+    def enqueue(self, scope: str, name: str, key: str, token: str) -> int:
+        """Put `token` at the end of the lock key's queue. Returns its position: 1 is
+        the first in line."""
+        row = tables.LockWait(scope=scope, name=name, key=key, token=token, at=self.now)
+        self._session.add(row)
+        self._session.flush()
+        return self._position(row)
+
+    def _position(self, row: tables.LockWait) -> int:
+        query = (
+            select(func.count())
+            .select_from(tables.LockWait)
+            .where(
+                tables.LockWait.scope == row.scope,
+                tables.LockWait.name == row.name,
+                tables.LockWait.key == row.key,
+                tables.LockWait.id <= row.id,
+            )
+        )
+        return self._session.scalar(query) or 0
+
+    def first_waiting(self, scope: str, name: str, key: str) -> tables.LockWait | None:
+        """The first token in the lock key's queue, read again; None: nobody waits."""
+        return self._session.scalar(
+            select(tables.LockWait)
+            .where(
+                tables.LockWait.scope == scope,
+                tables.LockWait.name == name,
+                tables.LockWait.key == key,
+            )
+            .order_by(tables.LockWait.id)
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+
+    def queue(self, scope: str, name: str, key: str) -> list[str]:
+        """The tokens in the lock key's queue, first in line first."""
+        return list(
+            self._session.scalars(
+                select(tables.LockWait.token)
+                .where(
+                    tables.LockWait.scope == scope,
+                    tables.LockWait.name == name,
+                    tables.LockWait.key == key,
+                )
+                .order_by(tables.LockWait.id)
+            )
+        )
+
+    def leave_queue(self, token: str) -> None:
+        """Take `token` out of every queue it waits in."""
+        self._session.execute(
+            delete(tables.LockWait)
+            .where(tables.LockWait.token == token)
+            .execution_options(synchronize_session=False)
+        )
+
+    def leave_queue_row(self, row: tables.LockWait) -> None:
+        """Take one row out of its queue."""
+        self._session.execute(
+            delete(tables.LockWait)
+            .where(tables.LockWait.id == row.id)
+            .execution_options(synchronize_session=False)
+        )
+
+    def lock_wait_task(self, token: str) -> tables.Task | None:
+        """The token's state task that waits for a lock, if it has one."""
+        return self._session.scalar(
+            select(tables.Task)
+            .where(
+                tables.Task.token == token,
+                tables.Task.kind == "state",
+                tables.Task.status == "lock_wait",
+            )
+            .order_by(tables.Task.id.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+
+    def queue_position(self, token: str) -> int | None:
+        """The token's place in the queue it waits in (1: first in line); None when it
+        waits for no lock."""
+        row = self._session.scalar(
+            select(tables.LockWait).where(tables.LockWait.token == token).limit(1)
+        )
+        return None if row is None else self._position(row)
+
+    def token_locks(self, tokens: Collection[str]) -> dict[str, list[dict[str, Any]]]:
+        """For each token in `tokens` that holds or waits for a lock: `{name, key,
+        position}` of each, where position 0 means that it holds the lock."""
+        if not tokens:
+            return {}
+        found: dict[str, list[dict[str, Any]]] = {}
+        held = self._session.execute(
+            select(tables.Lock.token, tables.Lock.name, tables.Lock.key)
+            .where(tables.Lock.token.in_(sorted(tokens)))
+            .order_by(tables.Lock.name, tables.Lock.key)
+        )
+        for token, name, key in held:
+            found.setdefault(token, []).append({"name": name, "key": key, "position": 0})
+        waits = self._session.scalars(
+            select(tables.LockWait)
+            .where(tables.LockWait.token.in_(sorted(tokens)))
+            .order_by(tables.LockWait.id)
+        )
+        for row in waits:
+            position = self._position(row)
+            found.setdefault(row.token, []).append(
+                {"name": row.name, "key": row.key, "position": position}
+            )
+        return found
+
+    def free_locks_with_waiters(self) -> list[tuple[str, str, str]]:
+        """(scope, name, key) of each lock key that nobody holds and someone waits for."""
+        held = exists().where(
+            tables.Lock.scope == tables.LockWait.scope,
+            tables.Lock.name == tables.LockWait.name,
+            tables.Lock.key == tables.LockWait.key,
+        )
+        rows = self._session.execute(
+            select(tables.LockWait.scope, tables.LockWait.name, tables.LockWait.key)
+            .where(~held)
+            .group_by(tables.LockWait.scope, tables.LockWait.name, tables.LockWait.key)
+            .order_by(func.min(tables.LockWait.id))
+        )
+        return [(scope, name, key) for scope, name, key in rows]
 
     # ── presence ────────────────────────────────────────────────────────
 

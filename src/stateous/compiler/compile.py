@@ -45,10 +45,12 @@ def compile_workflow(flow: Workflow) -> dict[str, Any]:
 
 
 def _body(flow: Workflow, names: dict[type[BaseModel], str]) -> dict[str, Any]:
-    """One workflow: its context, states, events and transitions."""
+    """One workflow: its context, locks, states, events and transitions."""
     body: dict[str, Any] = {}
     if flow.context is not None:
         body["context"] = names[flow.context]
+    if flow.locks:
+        body["locks"] = {lock.name: {"key": lock.key} for lock in flow.locks.values()}
     body["states"] = {state.name: _state(flow, state) for state in flow.states.values()}
     body["events"] = {event.name: _event(event, names) for event in flow.events.values()}
     body["transitions"] = [_transition(edge) for edge in flow.transitions]
@@ -93,6 +95,8 @@ def _state(flow: Workflow, state: State) -> dict[str, Any]:
         out["run_limit"] = state.run_limit
     if state.quiet_after is not None:
         out["quiet_after"] = state.quiet_after
+    if state.holds is not None:
+        out["holds"] = state.holds
     return out
 
 

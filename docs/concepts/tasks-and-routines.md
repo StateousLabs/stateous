@@ -40,6 +40,10 @@ These are the statuses of a task:
 stateDiagram-v2
     [*] --> queued: the token enters the state
     [*] --> reserved: the state has same_holder_of
+    [*] --> lock_wait: the state holds a lock that another token has
+    lock_wait --> queued: the lock is granted
+    lock_wait --> reserved: the lock is granted, the state has same_holder_of
+    lock_wait --> cancelled: the token leaves the state
     reserved --> claimed: its holder claims it
     reserved --> cancelled: the token leaves the state
     queued --> claimed: a supervisor claims it
@@ -56,6 +60,8 @@ stateDiagram-v2
     failed --> [*]: the token gets error
     cancelled --> [*]
 ```
+
+A task in `lock_wait` waits for a lock that another token holds. No supervisor can claim it, and it has no holder. The grant of the lock makes it `queued`, or `reserved`. See [Locks](locks.md).
 
 A failed attempt can also start from `waiting`, when the supervisor reports a failure. A task is also cancelled when the token is cancelled.
 

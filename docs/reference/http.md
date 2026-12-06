@@ -13,7 +13,7 @@ The `token` commands and the `Client` use this API. A supervisor uses the `/task
 - `create_app(plane, routes="tasks")` serves only `POST /tasks/claim`, `POST /tasks/heartbeat`, the report, note and memory routes, and `GET /health`. Every other route answers 404 `not_found`. See [Holders](../concepts/holders.md).
 - A time is ISO 8601, in UTC, with `Z`, for example `2026-10-07T05:43:39Z`.
 
-In the paths, `{id}` is a token's id or a task's id. A task's id is a whole number.
+In the paths, `{id}` is a token's id or a task's id. A task's id is a whole number. Under `/holders` it is a holder, and under `/locks` a lock's name.
 
 ## The token
 
@@ -43,7 +43,7 @@ Many routes answer with a token, in this form:
 | `entered_at` | When the token entered this state. |
 | `parent` | Only on a child token: the token whose parallel state started it. |
 | `holder` | Who holds the token's task now, while it is claimed, waiting or reserved. `null` at other times. See [Holders](../concepts/holders.md). |
-| `locks` | The locks that the token holds or waits for, as `{name, key, position}`. `[]` for none. |
+| `locks` | The locks that the token holds or waits for, as `{name, key, position}`. Position 0 means that it holds the lock; 1 is first in line. `[]` for none. See [Locks](../concepts/locks.md). |
 
 ## Tokens
 
@@ -289,6 +289,23 @@ Release a holder from each active or paused token whose task it has: fire `holde
 
 The call also records that the holder was released for those labels. See [Release a holder](../concepts/holders.md#release-a-holder). The route is not in `routes="tasks"`.
 
+## Locks
+
+### `GET /locks/{id}`
+
+Who holds one key of a lock now, and who waits for it. Here `{id}` is the lock's name, as `flow.lock` declares it. The query `?key=...` gives the rendered key, and it is required. The answer:
+
+```json
+{"name": "sprint_branch", "key": "s1:acme/api", "holder_token": "TICKET-1", "queue": ["TICKET-2"]}
+```
+
+| Field | Meaning |
+|---|---|
+| `holder_token` | The token that holds the lock. `null` when nobody holds it. |
+| `queue` | The tokens that wait for it, the first in line first. |
+
+The lock is the one of the caller's scope. An unknown lock name, or no `key`, is `invalid_argument` (422). The authorizer checks `read`; a refusal is `forbidden` (403). The route is not in `routes="tasks"`. See [Locks](../concepts/locks.md).
+
 ## Refusals
 
 A refusal has a sentence and a code:
@@ -307,7 +324,7 @@ The sentence is for people, and it can change. The code does not change: a progr
 | `method_not_allowed` | 405 | The path does not take this method. |
 | `bad_request` | 400, or the status of the problem (413 for a body larger than 1 MiB) | The request cannot be read: bad JSON, a bad header. |
 | `invalid_argument` | 422 | A supervisor name, a request id, a status, a limit or an attempt is out of range. |
-| `invalid_context` | 422 | A context or a context change does not agree with its model. |
+| `invalid_context` | 422 | A context or a context change does not agree with its model. Or a lock key cannot be rendered, is longer than 256 characters, or changed while the lock is held. |
 | `invalid_payload` | 422 | A payload, a schedule, a note, a memory write or an idempotency key is not valid. |
 | `invalid_token_id` | 422 | A token id breaks the pattern, or differs only in case from an existing one. |
 | `invalid_body` | 422 | The body does not have the shape of the request. |

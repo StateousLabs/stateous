@@ -15,6 +15,7 @@ from pydantic import BaseModel, PydanticUserError
 
 from stateous.compiler.exclusive import Where, check
 from stateous.model.holder_loops import holder_lost_loops
+from stateous.model.lock_keys import parse_key
 from stateous.model.workflow import (
     END,
     ERROR,
@@ -49,6 +50,7 @@ def validate(flow: Workflow) -> None:
         for child in flows[1:]:
             own = [*_problems(child), *_start_fallback(child)]
             problems += [f"in child workflow {child.name!r}: {problem}" for problem in own]
+        problems += _one_key_per_lock(flows)
         problems += _id_length(flow)
         problems += _model_names(flows)
         problems += _json_schemas(flows)
@@ -98,6 +100,7 @@ def _problems(flow: Workflow) -> Iterable[str]:
     yield from _counted_events(flow)
     yield from _holder_rules(flow)
     yield from _run_limits(flow)
+    yield from _lock_keys(flow)
 
 
 def _unreachable(flow: Workflow) -> Iterable[str]:
@@ -279,6 +282,40 @@ def _run_limits(flow: Workflow) -> Iterable[str]:
             and not _takes(flow, state, RUN_LIMIT)
         ):
             yield f"state {state.name!r}: handle {RUN_LIMIT!r} with a transition or a collector"
+
+
+def _lock_keys(flow: Workflow) -> Iterable[str]:
+    """Each `{ctx.<field>}` of a lock key is a string field of the context model. Each
+    `{labels.<key>}` is a literal label key, which the template's parser checks."""
+    for lock in flow.locks.values():
+        for source, name in parse_key(lock.key):
+            if source != "ctx":
+                continue
+            if flow.context is None:
+                yield (
+                    f"lock {lock.name!r} reads ctx.{name}, but the workflow has no context model"
+                )
+                continue
+            model = flow.context.__name__
+            field = flow.context.model_fields.get(name)
+            if field is None:
+                yield f"lock {lock.name!r}: ctx.{name} is not a field of {model}"
+            elif field.annotation is not str:
+                yield f"lock {lock.name!r}: ctx.{name} is not a string field of {model}"
+
+
+def _one_key_per_lock(flows: list[Workflow]) -> Iterable[str]:
+    """One lock name has one key template across the graph file: the main workflow and
+    each child workflow."""
+    first: dict[str, tuple[str, str]] = {}
+    for flow in flows:
+        for lock in flow.locks.values():
+            seen = first.setdefault(lock.name, (lock.key, flow.name))
+            if seen[0] != lock.key:
+                yield (
+                    f"lock {lock.name!r} has the key {seen[0]!r} in {seen[1]!r} and "
+                    f"{lock.key!r} in {flow.name!r}; one lock name has one key"
+                )
 
 
 def _takes(flow: Workflow, state: State, event: str) -> bool:

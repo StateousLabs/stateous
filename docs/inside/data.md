@@ -171,8 +171,8 @@ erDiagram
 | `token_labels` | One row for each label of a token, so a claim or a list can filter by labels. `tokens.labels` has the same labels. | Start a token, Join (a child copies its parent's labels), Purge. |
 | `holders` | One row for each holder, for all scopes. `last_contact` is the last time its supervisor made contact. | Claim a task, Heartbeat, Report an outcome (also notes and memory writes). |
 | `quiet_marks` | One row for each token that was told that its holder is quiet, in the current absence. It is deleted when the holder is back. | Holder goes quiet, Holder comes back, Purge. |
-| `locks` | The token that holds each lock, by scope, name and key. | Fire an event, Report an outcome, Purge. |
-| `lock_queue` | The tokens that wait for a lock, in the order of `id`. | Fire an event, Report an outcome, Purge. |
+| `locks` | The token that holds each lock, by scope, name and key. | Take a lock, Grant a lock, Purge. |
+| `lock_queue` | The tokens that wait for a lock, in the order of `id`. | Take a lock, Grant a lock, Purge. |
 | `released_holders` | One row for each holder and set of labels that `release_all` released. The holder's next claim in that scope deletes it. | Release a holder, Claim a task. |
 | `memory` | The routine's memory: one key and its value, for one token and one state. The rows of a token are deleted when it ends. | Report an outcome (memory writes), and the end of a token. Purge. |
 | `claims` | The last claim of each supervisor: the request id, and the task and attempt that it got. An empty `task_id` means that the claim got no task. After a purge, `task_id` can name a task that is gone: a repeat of the claim finds no task, and is a new claim. | Claim a task. |

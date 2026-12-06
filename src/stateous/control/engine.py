@@ -40,6 +40,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from stateous.control.errors import (
     AttemptOver,
     ChildToken,
+    ControlPlaneError,
     EventNotAllowed,
     Forbidden,
     InvalidArgument,
@@ -69,12 +70,13 @@ from stateous.control.graph import (
     Graph,
     TransitionSpec,
 )
-from stateous.control.scope import public_id
+from stateous.control.scope import digest_of, public_id
 from stateous.control.store import Store, Transaction, tables
 from stateous.control.store.store import EVENT_CLAIM, has_labels
-from stateous.control.views import ReleaseAll, TaskRef
+from stateous.control.views import LockState, ReleaseAll, TaskRef
 from stateous.model.durations import duration_problem, parse_duration
 from stateous.model.guards import GuardInput, evaluate
+from stateous.model.lock_keys import MAX_LOCK_KEY, LockKeyError, render_key
 from stateous.model.wire import EventRecord, Outcome, Schedule, TaskGrant
 from stateous.model.workflow import MAX_TOKEN_ID
 
@@ -192,6 +194,8 @@ class _Refusal:
     reason: str
     fail: bool = False
     """True: the token cannot go on at all (two guards hold). It fails."""
+    error: type[ControlPlaneError] = EventNotAllowed
+    """What a caller's refused event raises: `InvalidContext` for a lock key."""
 
 
 class Engine:
@@ -326,7 +330,8 @@ class Engine:
         with self._transaction() as tx:
             found = tx.find_tokens(status, limit, parent=parent, labels=wanted, after=key)
             held = tx.current_holders([row.token for row in found])
-            return [_token(row, held.get(row.token)) for row in found]
+            locked = tx.token_locks([row.token for row in found])
+            return [_token(row, held.get(row.token), locked.get(row.token)) for row in found]
 
     @_retried
     def history(self, token: str) -> list[HistoryEntry]:
@@ -391,17 +396,19 @@ class Engine:
                 timer.due_at += tx.now - max(paused_at, timer.set_at)
             member.status = "active"
             tx.append(member.token, "resumed")
-            # its queued or reserved task, if it has one
+            # its queued or reserved task, if it has one; a task that waits for a lock
+            # becomes claimable when the lock is granted
+            open_tasks = tx.open_tasks(member.token, kind="state")
             reserved_for = next(
-                (t.reserved_for for t in tx.open_tasks(member.token) if t.status == "reserved"),
-                None,
+                (t.reserved_for for t in open_tasks if t.status == "reserved"), None
             )
-            tx.ready(
-                _claim_name(member, member.state),
-                member.labels,
-                token=member.token,
-                reserved_for=reserved_for,
-            )
+            if not any(t.status == "lock_wait" for t in open_tasks):
+                tx.ready(
+                    _claim_name(member, member.state),
+                    member.labels,
+                    token=member.token,
+                    reserved_for=reserved_for,
+                )
             for collector in tx.open_tasks(member.token, kind="collect"):
                 if collector.status == "queued":
                     tx.ready(_collector_name(member, collector), member.labels, token=member.token)
@@ -607,7 +614,7 @@ class Engine:
             self._collect(tx, row, event, payload, key=key)  # at a paused token too: not held
             return Fired(_shown(tx, row))
         if (refusal := self._route(tx, row, event, payload, key=key)) is not None:
-            return self._reject(tx, row, event, refusal, EventNotAllowed)
+            return self._reject(tx, row, event, refusal.reason, refusal.error)
         return Fired(_shown(tx, row))
 
     def _collectable(self, graph: Graph, row: tables.Token, event: str) -> bool:
@@ -646,13 +653,13 @@ class Engine:
         *,
         key: str | None,
         task: tables.Task | None = None,
-    ) -> str | None:
+    ) -> _Refusal | None:
         """Decide where one event leads, and record it: the heart of the engine. A
         paused token holds the event; an event from `task` is held with the state,
         visit and task it came from. Returns why the event cannot move the token, or
         None. The caller records the refusal."""
         if row.status in ENDED:  # pragma: no cover - every caller checks first
-            return f"token {public_id(row.token)!r} is {row.status}; it takes no events"
+            return _Refusal(f"token {public_id(row.token)!r} is {row.status}; it takes no events")
         if row.status == "paused":
             self._hold(tx, row, event, payload, key=key, task=task)
             return None
@@ -661,7 +668,7 @@ class Engine:
             if decision.fail:
                 self._fail(tx, row, decision.reason)
                 return None
-            return decision.reason
+            return decision
         self._take(tx, row, decision, event, payload, key=key)
         return None
 
@@ -713,7 +720,9 @@ class Engine:
     ) -> TransitionSpec | _Refusal:
         """The transition the event takes from the token's state, with this context;
         or why there is none. A transition into a parallel state whose children cannot
-        start is refused. Changes nothing."""
+        start is refused. So is one into a state whose lock key cannot be rendered, or
+        whose key changed while the token holds the lock (`InvalidContext`). Changes
+        nothing."""
         graph = self._graph(row)
         candidates = graph.candidates(row.state, event)
         if not candidates:
@@ -741,9 +750,12 @@ class Engine:
         chosen = matching[0] if matching else next((c for c in candidates if c.when is None), None)
         if chosen is None:
             return _Refusal(f"no guard matched {event!r} from {row.state!r}, and no otherwise")
-        if chosen.target != END and (
-            problem := self._cannot_enter(tx, row.token, graph, chosen.target, context)
-        ):
+        if chosen.target == END:
+            return chosen
+        labels = cast("dict[str, str]", row.labels)
+        if problem := self._lock_problem(tx, row.token, labels, graph, chosen.target, context):
+            return _Refusal(problem, error=InvalidContext)
+        if problem := self._cannot_enter(tx, row.token, graph, chosen.target, context, labels):
             return _Refusal(problem)
         return chosen
 
@@ -778,6 +790,7 @@ class Engine:
         if chosen.target == END:
             self._end(tx, row, "completed")
         else:
+            self._move_locks(tx, row, chosen.target)
             self._enter(tx, row, chosen.target)
 
     # ── tasks: the control plane's side of the supervisor ───────────────
@@ -1114,7 +1127,7 @@ class Engine:
         # it refuses what an active token refuses, and holds only what can apply.
         decision = self._decide(tx, row, event, outcome.payload, context)
         if isinstance(decision, _Refusal) and not decision.fail:
-            return self._reject(tx, row, event, decision.reason, EventNotAllowed)
+            return self._reject(tx, row, event, decision.reason, decision.error)
         # No idempotency key here: that key space is for a caller's `fire`. A task
         # is reported once, since `_worked_task` refuses a second report on it.
         if row.status == "paused":
@@ -1131,7 +1144,9 @@ class Engine:
         self._apply(tx, row, outcome.context, outcome.schedules, context)
         refusal = self._route(tx, row, event, outcome.payload, key=None, task=task)
         if refusal is not None:
-            raise RuntimeError(f"the decision found a transition, but routing refused: {refusal}")
+            raise RuntimeError(
+                f"the decision found a transition, but routing refused: {refusal.reason}"
+            )
         return Fired(_shown(tx, row))
 
     def _report_collector(
@@ -1221,7 +1236,9 @@ class Engine:
         elif not graph.candidates(row.state, ERROR):
             self._fail(tx, row, f"{task.state!r} failed, and has no transition on 'error': {error}")
         elif (refusal := self._route(tx, row, ERROR, None, key=None)) is not None:
-            self._fail(tx, row, f"{task.state!r} failed, and 'error' cannot move it: {refusal}")
+            self._fail(
+                tx, row, f"{task.state!r} failed, and 'error' cannot move it: {refusal.reason}"
+            )
 
     def _collector_failed(self, tx: Transaction, row: tables.Token, task: tables.Task) -> None:
         """One failed attempt of a collector task: queue it again while the failures stay
@@ -1289,9 +1306,12 @@ class Engine:
         answering, then fire each timer that is due (a timeout is one). Each in its
         own transaction, which looks again: a token that moved meanwhile is left
         alone. Then tell the tokens of a quiet holder, and of a holder that is back.
-        Returns how many leases ended and timers fired: presence events are not counted."""
+        Last, grant each free lock that still has waiters: a grant that an error or a
+        crash stopped after its release. Returns how many leases ended and timers
+        fired: presence events and lock grants are not counted."""
         ended = self._end_leases() + self._fire_timers()
         self._presence()
+        self._grant_waiting()
         return ended
 
     def _end_leases(self) -> int:
@@ -1377,9 +1397,11 @@ class Engine:
                 refusal = self._route(tx, row, timer.event, timer.payload, key=None)
                 if refusal is not None:
                     if timer.kind == "timeout":
-                        self._fail(tx, row, f"{row.state!r} timed out: {refusal}")
+                        self._fail(tx, row, f"{row.state!r} timed out: {refusal.reason}")
                     else:
-                        tx.append(row.token, "event_rejected", event=timer.event, reason=refusal)
+                        tx.append(
+                            row.token, "event_rejected", event=timer.event, reason=refusal.reason
+                        )
                 fired += 1
         return fired
 
@@ -1637,6 +1659,170 @@ class Engine:
             reason = decision.reason
         tx.append(row.token, "event_dropped", event=event, reason=reason)
 
+    # ── locks ───────────────────────────────────────────────────────────
+
+    @_retried
+    def lock_state(self, name: str, key: str, *, digest: str) -> LockState:
+        """Who holds the lock `name` for `key` in the scope of `digest` (empty: no
+        scope), and who waits, first in line first. An unknown lock name is
+        `InvalidArgument`."""
+        if not any(name in graph.locks for graph in self.graphs.values()):
+            raise InvalidArgument(f"the workflow has no lock {name!r}")
+        if not 0 < len(key) <= MAX_LOCK_KEY:
+            raise InvalidArgument(f"a lock key is 1 to {MAX_LOCK_KEY} characters")
+        with self._transaction() as tx:
+            row = tx.lock_row(digest, name, key)
+            queue = tx.queue(digest, name, key)
+        return LockState(
+            name=name,
+            key=key,
+            holder_token=None if row is None else public_id(row.token),
+            queue=[public_id(token) for token in queue],
+        )
+
+    def _lock_problem(
+        self,
+        tx: Transaction,
+        token: str,
+        labels: Mapping[str, str],
+        graph: Graph,
+        state: str,
+        context: dict[str, Any],
+    ) -> str | None:
+        """Why `token` cannot enter `state` for its lock: the key cannot be rendered
+        from `labels` and `context`, or it differs from the key of the same lock that
+        the token holds now. None: no lock, or the key is good."""
+        name = graph.state(state).holds
+        if name is None:
+            return None
+        try:
+            key = render_key(graph.lock(name).parts, labels, context)
+        except LockKeyError as error:
+            return f"lock {name!r}: {error}"
+        for held in tx.token_locks([token]).get(token, []):
+            if held["name"] == name and held["position"] == 0 and held["key"] != key:
+                return f"lock {name!r}: the key changed from {held['key']!r} to {key!r} while held"
+        return None
+
+    def _lock_key(self, row: tables.Token, name: str) -> str:
+        """The token's key of the lock `name`, from its labels and context now.
+        `_decide` and `_create` checked it, so it renders."""
+        graph = self._graph(row)
+        try:
+            return render_key(
+                graph.lock(name).parts, cast("dict[str, str]", row.labels), row.context
+            )
+        except LockKeyError as error:  # pragma: no cover - checked before the move
+            raise InvalidContext(f"lock {name!r}: {error}") from None
+
+    def _acquire(self, tx: Transaction, row: tables.Token, name: str, task: tables.Task) -> bool:
+        """The token enters a state that holds `name`. It holds the lock already (a move
+        between holding states), or takes it now if nobody holds it and nobody waits:
+        True. Else its task waits (`lock_wait`), at the end of the queue: False."""
+        scope, key = _lock_scope(row.token), self._lock_key(row, name)
+        tx.lock_key_lock(scope, name, key)
+        held = tx.lock_row(scope, name, key)
+        if held is not None and held.token == row.token:
+            return True
+        if held is None and tx.first_waiting(scope, name, key) is None:
+            tx.add_lock(scope, name, key, row.token)
+            tx.append(row.token, "lock_acquired", fields={"lock": name, "key": key})
+            return True
+        task.status = "lock_wait"
+        position = tx.enqueue(scope, name, key, row.token)
+        tx.append(
+            row.token, "lock_waiting", fields={"lock": name, "key": key, "position": position}
+        )
+        return False
+
+    def _move_locks(self, tx: Transaction, row: tables.Token, target: str | None) -> None:
+        """Between leaving a state and entering `target` (None: the token ends). A lock
+        that `target` holds too, for the same key, is kept; every other lock of the
+        token is released. The token leaves any queue: entering `target` joins it again,
+        at the end. The lock-key locks are taken first, in sorted order."""
+        scope = _lock_scope(row.token)
+        mine = tx.token_locks([row.token]).get(row.token, [])
+        kept: tuple[str, str] | None = None
+        if target is not None and (name := self._graph(row).state(target).holds) is not None:
+            kept = (name, self._lock_key(row, name))
+        if not mine:
+            return
+        keys = {(entry["name"], entry["key"]) for entry in mine}
+        for name, key in sorted(keys | ({kept} if kept is not None else set())):
+            tx.lock_key_lock(scope, name, key)
+        tx.leave_queue(row.token)
+        for entry in mine:
+            if entry["position"] == 0 and (entry["name"], entry["key"]) != kept:
+                self._release_lock(tx, scope, entry["name"], entry["key"], row.token)
+
+    def _release_lock(self, tx: Transaction, scope: str, name: str, key: str, token: str) -> None:
+        """In the releasing transaction, which holds the token's family lock: give the
+        lock up. No grant here: the engine grants it after the commit."""
+        tx.lock_key_lock(scope, name, key)
+        row = tx.lock_row(scope, name, key)
+        if row is None or row.token != token:  # pragma: no cover - read under the key lock
+            return
+        tx.delete_lock(row)
+        tx.append(token, "lock_released", fields={"lock": name, "key": key})
+        tx.freed.append((scope, name, key))
+
+    def _grant_freed(self, freed: list[tuple[str, str, str]]) -> None:
+        """After the releasing commit, before the call returns: each freed lock goes to
+        its next waiter. A grant that fails is logged, never raised: the releasing call
+        committed, so it must not run again. The clock grants the lock later."""
+        for scope, name, key in freed:
+            try:
+                self._grant_lock(scope, name, key)
+            except Exception:  # any error: the call already committed (pre-flight M25)
+                log.exception("granting lock %r failed; the clock grants it", name)
+
+    def _grant_lock(self, scope: str, name: str, key: str) -> bool:
+        """Give a free lock to the first token in its queue. True when it granted. Each
+        try is its own transaction, which takes the waiter's family lock first (holding
+        no other lock) and the lock-key lock after it."""
+        while True:
+            with self._transaction() as tx:
+                first = tx.first_waiting(scope, name, key)  # a read; no lock held yet
+                if first is None or tx.lock_row(scope, name, key) is not None:
+                    return False  # nobody waits, or it is held: its holder grants on release
+                tx.lock_token(first.token)  # the one family lock of this transaction
+                tx.lock_key_lock(scope, name, key)  # after the family lock, as everywhere
+                again = tx.first_waiting(scope, name, key)
+                if again is None or again.id != first.id or tx.lock_row(scope, name, key):
+                    continue  # pragma: no cover - a race of replicas: it changed meanwhile
+                waiter = tx.token(first.token)
+                task = tx.lock_wait_task(first.token)
+                tx.leave_queue_row(first)
+                # A stale row, now deleted: the next in line. Leaving the state or
+                # ending deletes the row with the task, so this is a guard.
+                if waiter is None or task is None or waiter.status in ENDED:  # pragma: no cover
+                    continue
+                tx.add_lock(scope, name, key, first.token)
+                tx.append(first.token, "lock_acquired", fields={"lock": name, "key": key})
+                self._ready_after_lock(tx, waiter, task)
+                return True
+
+    def _ready_after_lock(self, tx: Transaction, waiter: tables.Token, task: tables.Task) -> None:
+        """The granted task becomes claimable: reserved for the holder of the state's
+        `same_holder_of` (a released holder gets no reservation, `_reserve`), or queued,
+        with a ready hint while the token is active (`_resume` readies it later)."""
+        spec = self._graph(waiter).state(task.state)
+        task.status = "queued"
+        holder = None
+        if spec.same_holder_of is not None:
+            holder = tx.latest_holder(waiter.token, spec.same_holder_of)
+        if holder is not None:
+            self._reserve(tx, waiter, task, holder, check_released=True)
+        elif waiter.status == "active":
+            tx.ready(_claim_name(waiter, task.state), waiter.labels, token=waiter.token)
+
+    def _grant_waiting(self) -> int:
+        """The clock: grant each free lock that still has waiters (a grant that an error
+        or a crash stopped)."""
+        with self._transaction() as tx:
+            keys = tx.free_locks_with_waiters()
+        return sum(self._grant_lock(scope, name, key) for scope, name, key in keys)
+
     # ── entering, leaving, ending ───────────────────────────────────────
 
     def _create(
@@ -1658,14 +1844,15 @@ class Engine:
         if errors := graph.context_errors(values):
             raise InvalidContext(f"{graph.name}: " + "; ".join(errors))
         chosen = self._start_transition(graph, values)
+        kept = dict(parent.labels) if parent is not None else dict(labels or {})
         if chosen.target != END and (
-            problem := self._cannot_enter(tx, token, graph, chosen.target, values)
+            (problem := self._lock_problem(tx, token, kept, graph, chosen.target, values))
+            or (problem := self._cannot_enter(tx, token, graph, chosen.target, values, kept))
         ):
             raise InvalidContext(problem)
         if parent is not None:
             tx.adopt(token, parent.token)
         family: dict[str, Any] = {} if parent is None else {"parent": public_id(parent.token)}
-        kept = dict(parent.labels) if parent is not None else dict(labels or {})
         if kept:
             family["labels"] = kept
         tx.append(token, "started", context=values, **family)
@@ -1707,12 +1894,18 @@ class Engine:
         return chosen
 
     def _cannot_enter(
-        self, tx: Transaction, token: str, graph: Graph, state: str, context: dict[str, Any]
+        self,
+        tx: Transaction,
+        token: str,
+        graph: Graph,
+        state: str,
+        context: dict[str, Any],
+        labels: Mapping[str, str],
     ) -> str | None:
         """Why `token` cannot enter `state` of `graph` with this context now: a child
-        that the state would start cannot start. None: it can. These are the checks
-        that `_create` makes, made before anything is recorded, down through nested
-        parallel states."""
+        that the state would start cannot start (`labels` are the children's labels).
+        None: it can. These are the checks that `_create` makes, made before anything
+        is recorded, down through nested parallel states."""
         spec = graph.state(state)
         if not spec.parallel:
             return None
@@ -1727,14 +1920,20 @@ class Engine:
                 )
             if tx.token_taken(child):
                 return f"the child id {public_id(child)!r} is taken by another token"
-            if problem := self._cannot_start(tx, child, self.graphs[workflow], inputs):
+            if problem := self._cannot_start(tx, child, self.graphs[workflow], inputs, labels):
                 return f"the child {workflow!r} of {state!r} cannot start: {problem}"
         return None
 
     def _cannot_start(
-        self, tx: Transaction, token: str, graph: Graph, context: dict[str, Any]
+        self,
+        tx: Transaction,
+        token: str,
+        graph: Graph,
+        context: dict[str, Any],
+        labels: Mapping[str, str],
     ) -> str | None:
-        """Why a new token `token` of `graph` cannot start with this context; or None."""
+        """Why a new token `token` of `graph`, with `labels`, cannot start with this
+        context; or None."""
         values = graph.with_defaults(context)
         if errors := graph.context_errors(values):
             return "its context breaks the schema: " + "; ".join(errors)
@@ -1744,7 +1943,9 @@ class Engine:
             return str(error)
         if chosen.target == END:
             return None
-        return self._cannot_enter(tx, token, graph, chosen.target, values)
+        if problem := self._lock_problem(tx, token, labels, graph, chosen.target, values):
+            return problem
+        return self._cannot_enter(tx, token, graph, chosen.target, values, labels)
 
     def _enter(self, tx: Transaction, row: tables.Token, state: str) -> None:
         """Enter `state`: queue its task, or, for a parallel state, start one child for
@@ -1759,7 +1960,9 @@ class Engine:
             holder = None
             if spec.same_holder_of is not None:
                 holder = tx.latest_holder(row.token, spec.same_holder_of)
-            if holder is None:  # no holder to keep it for: open to every holder
+            if spec.holds is not None and not self._acquire(tx, row, spec.holds, task):
+                pass  # it waits for the lock: the grant queues or reserves the task
+            elif holder is None:  # no holder to keep it for: open to every holder
                 tx.ready(_claim_name(row, state), row.labels, token=row.token)
             else:
                 self._reserve(tx, row, task, holder, check_released=True)
@@ -1842,7 +2045,9 @@ class Engine:
         """The token ends. Its routine memory goes in the same transaction. A child
         that completes or fails tells its parent, whose join may now be met. A child
         is cancelled only when its parent leaves the state, so that tells no one. Its
-        collector tasks are cancelled: leaving a state keeps them, ending does not."""
+        collector tasks are cancelled: leaving a state keeps them, ending does not. Its
+        locks are released, and it leaves the queue it waits in."""
+        self._move_locks(tx, row, None)
         row.status = status
         for task in tx.open_tasks(row.token, kind="collect"):
             task.status, task.lease_until = "cancelled", None
@@ -1893,7 +2098,9 @@ class Engine:
         payload = {"branches": [self._branch(tx, sibling) for sibling in chosen]}
         refusal = self._route(tx, parent, JOINED, payload, key=None)
         if refusal is not None:
-            self._fail(tx, parent, f"the join of {parent.state!r} cannot move the token: {refusal}")
+            self._fail(
+                tx, parent, f"the join of {parent.state!r} cannot move the token: {refusal.reason}"
+            )
 
     def _branch(self, tx: Transaction, child: tables.Token) -> dict[str, Any]:
         """One entry of the `joined` payload: a `Branch`. `final` is the state that the
@@ -1919,8 +2126,8 @@ class Engine:
         row: tables.Token,
         event: str,
         reason: str,
-        error: type[ValueError],
-    ) -> ValueError:
+        error: type[ControlPlaneError],
+    ) -> ControlPlaneError:
         """Record a refused event. Returns the error to raise after the commit."""
         tx.append(row.token, "event_rejected", event=event, reason=reason)
         return error(reason)
@@ -1935,9 +2142,13 @@ class Engine:
     def _transaction(self) -> Generator[Transaction]:
         """One transaction, at the clock's time. Two calls under different family locks
         (a top token's start and a child's entry) can make ids that differ only in
-        case at the same time. The database refuses the second: `InvalidTokenId`."""
+        case at the same time. The database refuses the second: `InvalidTokenId`.
+        After the commit, each lock that the transaction released goes to its next
+        waiter, before the call returns (`_grant_freed`)."""
+        freed: list[tuple[str, str, str]] = []
         try:
             with self.store.transaction(self.clock()) as tx:
+                freed = tx.freed
                 yield tx
         except IntegrityError as error:
             if "tokens_folded" not in str(error.orig):
@@ -1946,14 +2157,23 @@ class Engine:
                 "a token id differs only in case from one that another call made at the "
                 "same time; token ids are compared without regard to case"
             ) from None
+        # Reached only after the store transaction committed (an exception skips it).
+        self._grant_freed(freed)
 
 
 def _shown(tx: Transaction, row: tables.Token) -> Token:
-    """The token as a caller sees it: with the holder of its task, while claimed or waiting."""
-    return _token(row, tx.current_holders([row.token]).get(row.token))
+    """The token as a caller sees it: with the holder of its task, while claimed or
+    waiting, and the locks it holds or waits for."""
+    return _token(
+        row,
+        tx.current_holders([row.token]).get(row.token),
+        tx.token_locks([row.token]).get(row.token),
+    )
 
 
-def _token(row: tables.Token, holder: str | None = None) -> Token:
+def _token(
+    row: tables.Token, holder: str | None = None, locks: list[dict[str, Any]] | None = None
+) -> Token:
     return Token(
         token=public_id(row.token),
         state=row.state,
@@ -1964,6 +2184,7 @@ def _token(row: tables.Token, holder: str | None = None) -> Token:
         parent=None if row.parent is None else public_id(row.parent),
         labels=cast("dict[str, str]", dict(row.labels)),
         holder=holder,
+        locks=list(locks or []),
     )
 
 
@@ -2015,6 +2236,11 @@ def check_labels(labels: Any) -> dict[str, str]:
                 f"{MAX_LABEL_VALUE} characters"
             )
     return {str(key): str(value) for key, value in pairs.items()}
+
+
+def _lock_scope(token: str) -> str:
+    """The scope that a token's locks are kept in: its key's digest; empty with no scope."""
+    return digest_of(token) or ""
 
 
 def _claim_name(row: tables.Token, state: str) -> str:

@@ -38,6 +38,10 @@ A key that you give with an event from outside. A second event with the same key
 
 A queued task kept for one holder: only a claim of that holder can take it. A `same_holder_of` state makes one when the token enters it. An ended lease under `on_silence="wait"` makes one for the task's own holder. The task status is `reserved`. See [Holders](../concepts/holders.md).
 
+### lock queue
+
+The tokens that wait for one lock key, first come first served. A waiting token's task has the status `lock_wait`. When the lock is released, the first in line gets it. See [Locks](../concepts/locks.md).
+
 ### purge
 
 The deletion of a token that ended, and of its child tokens, from every table of the control plane. Nothing records it. See [Pause, resume and cancel](../concepts/pause-resume-cancel.md#purge).

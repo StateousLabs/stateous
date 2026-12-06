@@ -57,6 +57,8 @@ In `flow.py`, make the workflow with `Workflow(name, context=Model)`. Then add t
 | `flow.event(name, payload=Model, into=None)` | An event. `payload` is optional. `into="key"` keeps the payload in the context, as `ctx["key"]`. The field must be in the context model. |
 | `flow.event(name, collect=True, retries=0)` | An event that the collector takes when the token's state has no transition on it. A handler serves it, and the token does not move. `retries` needs `collect=True`. See [The event collector](../concepts/collector.md). |
 | `flow.collect(name, retries=0)` | A collector for `holder_quiet`, `holder_back` or `run_limit`, when the state has no transition on it. See [The event collector](../concepts/collector.md). |
+| `flow.lock(name, key="{labels.sprint}:{ctx.repo}")` | A lock: one token at a time per key. The key has literal text, `{labels.<key>}` and `{ctx.<field>}` parts. See [Locks](../concepts/locks.md). |
+| `flow.state(name, holds=lock)` | A state that holds the lock. A token that finds the key taken waits in the state, in order. A move to another state with the same lock keeps it. See [Locks](../concepts/locks.md). |
 | `flow.transition(source, target, on=event, when=None, otherwise=False)` | Where an event takes a token. |
 
 `retries=2` gives three attempts in all. `timeout=` covers all attempts of a task. See [Timers and timeouts](../concepts/timers.md).
@@ -153,6 +155,8 @@ These are frequent errors, and what to do:
 | `handle 'run_limit' with a transition or a collector` | Add a transition on `run_limit` to a state that has `run_limit=`, or add `flow.collect("run_limit")`. |
 | `add a transition on 'holder_lost'` | Give a state with `same_holder_of` or `on_silence="wait"` a transition on `holder_lost`. |
 | `its holder_lost transitions can loop back through same_holder_of states` | Send `holder_lost` to a state without `same_holder_of`. |
+| `lock 'L': ctx.X is not a string field of Model` | Key a lock only on a context field of type `str`, or on a label. |
+| `one lock name has one key` | Give the lock the same key in each workflow, or give it another name. |
 | `is not a duration` | Write a duration such as `30s`, `10m`, `6h` or `2d`. |
 | `does not import` | Correct the import in `flow.py` or `schemas.py`. |
 | `defines no Workflow at module level` | Make the workflow at the top level of `flow.py`. |

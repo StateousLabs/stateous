@@ -33,6 +33,7 @@ from stateous.control.store.store import (
     SQLITE_WAIT,
 )
 from stateous.model.durations import MAX_DURATION_DAYS
+from stateous.model.lock_keys import MAX_LOCK_KEY
 from stateous.model.workflow import MAX_TOKEN_ID
 from stateous.supervisor.folder import DEFAULT_TASKS, MAX_TASKS, FolderConfig
 from stateous.supervisor.retrying import BACKOFF
@@ -86,6 +87,7 @@ SAID: dict[str, list[str]] = {
         f"The longest is `{MAX_DURATION_DAYS}d`",
         f"The plane's default is {QUIET}.",
     ],
+    "concepts/locks.md": [f"The rendered key is 1 to {MAX_LOCK_KEY} characters"],
     "concepts/holders.md": [f'It is `"{int(DEFAULT_QUIET_AFTER.total_seconds() // 60)}m"` unless'],
     "how-to/write-a-workflow.md": [f"The longest is `{MAX_DURATION_DAYS}d`"],
     "how-to/run-supervisors.md": [
@@ -137,6 +139,7 @@ SAID: dict[str, list[str]] = {
         f"with no `holder_of`, the holder is the supervisor name, {SUPERVISOR_LENGTH} characters |",
         f"| A note | {NOTE_LENGTH} characters |",
         f"| A memory key | {MEMORY_KEY_LENGTH} characters |",
+        f"| A rendered lock key | {MAX_LOCK_KEY} characters |",
         f"| The routines that one supervisor runs at once | {MAX_TASKS} |",
     ],
 }

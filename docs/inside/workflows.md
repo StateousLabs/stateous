@@ -536,6 +536,82 @@ Actor-initiated. A person or a program calls `release_holder`, `cancel_release` 
 | In | `holder`, `labels`, `at`. `tasks`: `token`, `status`, `holder`, `reserved_for`. `timers`: a row of kind `release`. |
 | Out | `released_holders`: `holder`, `labels`, `at`. `timers`: a row of kind `release`, with the payload `holder` and `reason`. The payload `holder`, `reason`. `ReleaseAll`: `released`, `skipped`, `refused`. |
 
+## Take a lock
+
+**Trigger**
+
+Event-initiated: a token moves into a state with `holds=`, in [Start a token](#start-a-token), [Fire an event](#fire-an-event), [Report an outcome](#report-an-outcome) or [Timer fires](#timer-fires). Also: a token leaves such a state, ends, or is cancelled.
+
+**Steps**
+
+1. Before the move, render the key of the target state's lock from the token's labels and context. A missing label or field, or a key over 256 characters, refuses the event with `invalid_context`.
+2. If the token holds the same lock now with another key, refuse the event with `invalid_context`. Nothing changes.
+3. On Postgres, take the lock of each key involved, after the token's family lock, in sorted order.
+4. Leave any queue that the token waits in. Release each lock that the target state does not hold, for the same key: delete its row, and record `lock_released`.
+5. Enter the state and queue its task. If the token holds the key already, keep it. If nobody holds the key and nobody waits, take it: record `lock_acquired`.
+6. Else make the task `lock_wait`, add the token at the end of the key's queue, and record `lock_waiting`. No supervisor is told.
+7. After the commit, before the call returns, start [Grant a lock](#grant-a-lock) for each lock that was released.
+
+**Actors**
+
+- Human: the person or the program whose call moved the token.
+- AI: none.
+- System: the control plane, the database.
+
+**Events**
+
+| On | Emitted |
+|---|---|
+| the lock is taken | Ledger: `lock_acquired` (`lock`, `key`), after `task_queued`. |
+| the token waits | Ledger: `lock_waiting` (`lock`, `key`, `position`). The task is `lock_wait`. |
+| the lock is released | Ledger: `lock_released` (`lock`, `key`). |
+| a key that cannot be rendered, or changed while held | Ledger: `event_rejected`. HTTP 422, `invalid_context`. A start records nothing. |
+
+**Data**
+
+| | Fields |
+|---|---|
+| In | The graph's `locks` (`key` template) and the state's `holds`. The token's labels and context. |
+| Out | `locks`: `scope`, `name`, `key`, `token`, `since`. `lock_queue`: `id`, `scope`, `name`, `key`, `token`, `at`. `tasks`: `status` `lock_wait`. |
+
+## Grant a lock
+
+**Trigger**
+
+Event-initiated: [Take a lock](#take-a-lock) released a lock, and its transaction committed. Scheduled: each tick of the clock of [Serve](#serve) grants each free lock that still has waiters.
+
+**Steps**
+
+1. Read the first token in the key's queue, with no lock held. Stop if nobody waits, or if the key is held: its holder grants it on release.
+2. Take the waiter's family lock, the only one of this transaction. On Postgres, take the key's lock after it.
+3. Read the queue and the key again. If either changed, look again in a new transaction.
+4. Delete the waiter's row from the queue. A row of a token that ended, or with no `lock_wait` task, is stale: go on to the next in line.
+5. Give the key to the waiter, and record `lock_acquired`.
+6. With `same_holder_of`, reserve the task for that holder, as in [Release a holder](#release-a-holder). A released holder gets no reservation: the task is cancelled, and the token gets `holder_lost`.
+7. Else queue the task. Tell the supervisors when the token is active; a paused token tells them on resume.
+8. An error after the releasing commit is logged, never raised. The releasing call returns as usual, and the clock grants the lock later.
+
+**Actors**
+
+- Human: none.
+- AI: none.
+- System: the control plane, the clock, the database.
+
+**Events**
+
+| On | Emitted |
+|---|---|
+| the lock is granted | Ledger: `lock_acquired` (`lock`, `key`). The task is `queued` or `reserved`. |
+| a released holder | Ledger: `task_cancelled`, then `event_accepted` for `holder_lost` with `reason: "revoked"`. |
+| the grant failed | Log: `granting lock 'L' failed; the clock grants it`. The lock stays free with its waiters. |
+
+**Data**
+
+| | Fields |
+|---|---|
+| In | `lock_queue`: the first row of the key. `locks`: no row for the key. `tasks`: the waiter's `lock_wait` task. |
+| Out | `locks`: a row for the waiter. `lock_queue`: its row deleted. `tasks`: `status` `queued` or `reserved`, `reserved_for`. |
+
 ## Pause and resume
 
 **Trigger**

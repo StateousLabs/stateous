@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from stateous.control.plane import ControlPlane
     from stateous.control.scope import ALL_SCOPES
     from stateous.control.store.errors import DatabaseHeld, ForeignDatabase, SchemaNotReady
-    from stateous.control.views import Holder, ReleaseAll, TaskRef
+    from stateous.control.views import Holder, LockState, ReleaseAll, TaskRef
     from stateous.supervisor.run import supervise
 
 _LAZY: dict[str, str] = {
@@ -66,6 +66,7 @@ _LAZY: dict[str, str] = {
     "Holder": "stateous.control.views",
     "TaskRef": "stateous.control.views",
     "ReleaseAll": "stateous.control.views",
+    "LockState": "stateous.control.views",
     **{
         name: "stateous.control.errors"
         for name in (
@@ -134,6 +135,7 @@ __all__ = [
     "InvalidContext",
     "InvalidPayload",
     "InvalidTokenId",
+    "LockState",
     "NoHolder",
     "NoHolderLost",
     "Notice",

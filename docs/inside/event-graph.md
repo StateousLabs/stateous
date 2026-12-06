@@ -23,6 +23,8 @@ flowchart TD
     quiet["Holder goes quiet"]
     back["Holder comes back"]
     release["Release a holder"]
+    take["Take a lock"]
+    grant["Grant a lock"]
     pause["Pause and resume"]
     cancel["Cancel"]
     purge["Purge"]
@@ -70,6 +72,14 @@ flowchart TD
     report -->|"entered a same_holder_of state: a released holder"| release
     claim -->|"released_holders: the row is deleted"| release
 
+    report -->|"entered a state with holds=: lock_acquired, task_queued"| take
+    fire -->|"entered a state with holds="| take
+    take -->|"lock_acquired, task_queued"| claim
+    take -->|"lock_released, after the commit"| grant
+    serve -->|"clock tick, each second"| grant
+    grant -->|"lock_acquired, task_queued"| claim
+    grant -->|"a released holder: holder_lost"| release
+
     beat -.->|"no heartbeat for 2 minutes"| lease
     lease -->|"task_retrying"| claim
 
@@ -95,6 +105,7 @@ flowchart TD
 - **Presence.** Each claim, heartbeat, report, note and memory write is contact. After a quiet time, the clock fires `holder_quiet` on the token. After the holder's next contact, the clock fires `holder_back`.
 - **The collector.** An event that the state has no transition on, and that the workflow collects, records `event_collected` and queues a collector task. A supervisor claims `@event:<name>`, and reports `done`. The token does not move. After the last failed attempt, `collect_failed` is recorded, and the token does not get `error`.
 - **Release.** A person or a program fires `holder_lost` at a token now, or at a set time, or at every token of a holder. The task is cancelled, and the next heartbeat lists it as lost. A holder that was released gets no reservation until it claims again.
+- **Locks.** A token that enters a state with `holds=` takes the lock, or waits in its queue with a `lock_wait` task. A release grants the lock to the first waiter in a new transaction, before the call returns. The clock grants any free lock that still has waiters.
 - **Lost work.** When a token leaves a state, or is cancelled, `task_cancelled` makes the next heartbeat answer the task as lost. The supervisor then cancels its routine.
 - **Parallel states.** Entering a parallel state records `branch_started`, and starts each child token. A child that completes or fails starts the join of its parent.
 - **The end of the data.** A token that ended can be purged when a person or a program asks. The purge emits no ledger entry, because it deletes the ledger of the token. A late report of a purged task gets `task_not_found`.

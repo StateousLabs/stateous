@@ -36,6 +36,7 @@ The HTTP API refuses a request that is larger than these sizes.
 | A holder id from `holder_of` | 128 characters of `[A-Za-z0-9._:-]`; with no `holder_of`, the holder is the supervisor name, 256 characters |
 | A note | 500 characters |
 | A memory key | 128 characters |
+| A rendered lock key | 256 characters |
 | The states in one claim, and the tasks in one heartbeat | 1000 |
 | The tokens in one listing | 1000 |
 | The routines that one supervisor runs at once | 1000 |

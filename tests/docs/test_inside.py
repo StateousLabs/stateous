@@ -23,6 +23,8 @@ WORKFLOWS = [
     "Holder goes quiet",
     "Holder comes back",
     "Collect an event",
+    "Take a lock",
+    "Grant a lock",
     "Pause and resume",
     "Cancel",
     "Join of a parallel state",

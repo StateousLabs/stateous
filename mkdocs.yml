@@ -91,6 +91,7 @@ nav:
       - Tasks and routines: concepts/tasks-and-routines.md
       - Holders: concepts/holders.md
       - The event collector: concepts/collector.md
+      - Locks: concepts/locks.md
       - Guards: concepts/guards.md
       - Timers and timeouts: concepts/timers.md
       - Context, notes and memory: concepts/context-notes-memory.md

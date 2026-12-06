@@ -137,13 +137,13 @@ Sometimes a holder must lose its work: a person leaves a team, or a laptop is go
 | `skipped` | The tokens whose state has no transition on `holder_lost`. They are not changed. |
 | `refused` | The tokens that the authorizer refused `release`. They are not changed. |
 
-The authorizer is asked once for each token. Each token is released in its own transaction, so the call is not atomic across tokens.
+The authorizer is asked once for each token. Each token is released in its own transaction, so the call is not atomic across tokens. A task that waits for a lock (`lock_wait`) has no holder, so `release_all` does not reach it.
 
 When `holder_lost` moves a token, the task is cancelled. The holder's next heartbeat lists it in `lost`.
 
 **A released holder is remembered.** `release_all(holder, labels=L)` also records the holder and `L`. The record ends at the holder's next claim whose labels include every pair of `L`. While it stands, a reservation for that holder on a token with those labels is not made:
 
-- This applies when a token enters a `same_holder_of` state.
+- This applies when a token enters a `same_holder_of` state. It applies too when a lock is granted into one. See [Locks](locks.md).
 - The task is cancelled at once. It is never left open to other holders.
 - `holder_lost` goes to the token in the same transaction, with `reason: "revoked"`. At a paused token it is held.
 - A reservation for any other holder is not affected.

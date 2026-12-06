@@ -48,7 +48,7 @@ from stateous.control.errors import (
     TokenNotFound,
 )
 from stateous.control.plane import ControlPlane
-from stateous.control.views import Holder, ReleaseAll
+from stateous.control.views import Holder, LockState, ReleaseAll
 from stateous.control.waiting import WaitingClaims
 from stateous.model.wire import Outcome, TaskGrant, WireError
 
@@ -90,6 +90,8 @@ class Served(Protocol):
     def holder_for(self, supervisor: str) -> str: ...
 
     def holder(self, holder: str) -> Holder: ...
+
+    def lock(self, name: str, key: str) -> LockState: ...
 
     def start(
         self,
@@ -286,6 +288,14 @@ def create_app(
         view = await run_in_threadpool(lambda: on(request).holder(name))
         return JSONResponse(view.to_json())
 
+    async def lock_view(request: Request) -> Response:
+        name: str = request.path_params["name"]
+        key = request.query_params.get("key")
+        if key is None:
+            raise Problem(422, "give the lock key: ?key=...", "invalid_argument")
+        view = await run_in_threadpool(lambda: on(request).lock(name, key))
+        return JSONResponse(view.to_json())
+
     async def workflow(request: Request) -> Response:
         return JSONResponse(document)
 
@@ -378,6 +388,7 @@ def create_app(
         Route("/tokens/{token}/release", cancel_release, methods=["DELETE"]),
         Route("/holders/{holder:path}/release-all", release_all, methods=["POST"]),
         Route("/holders/{holder:path}", holder_view, methods=["GET"]),
+        Route("/locks/{name}", lock_view, methods=["GET"]),
         Route("/workflow", workflow, methods=["GET"]),
         *task_routes,
     ]

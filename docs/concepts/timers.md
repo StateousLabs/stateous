@@ -30,6 +30,7 @@ A timer is tied to one visit of the token to one state:
 - When the token leaves the state, its timers stop. A timer of an earlier visit never fires.
 - A retry stops the timers that the failed attempt set, because the routine runs again. The state's timeout continues: it covers all attempts.
 - A paused token's timers stop. On resume, they get the paused time back. See [Pause, resume and cancel](pause-resume-cancel.md).
+- A timeout counts from entering the state, also while the task waits for a lock (`lock_wait`). A run limit counts from the claim, so the wait does not count. See [Locks](locks.md).
 
 When no transition takes a timer's event, two different things occur:
 

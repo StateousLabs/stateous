@@ -646,3 +646,99 @@ def test_a_collected_event_compiles_with_its_options() -> None:
     assert document["events"]["noted"] == {"collect": True, "retries": 2}
     assert document["events"]["plain"] == {}
     assert "collect" not in document
+
+
+# ── locks ─────────────────────────────────────────────────────────────────
+
+
+def lane_flow(key: str, context: type[BaseModel] | None = Ticket) -> Workflow:
+    """merging and ci hold the lock `lane` with `key`."""
+    flow = Workflow("w", context=context)
+    lane = flow.lock("lane", key=key)
+    merging = flow.state("merging", holds=lane)
+    ci = flow.state("ci", holds=lane)
+    flow.transition(START, merging)
+    flow.transition(merging, ci, on=flow.event("merged"))
+    flow.transition(ci, END, on=flow.event("green"))
+    return flow
+
+
+def test_a_lock_key_names_a_string_context_field_and_a_literal_label() -> None:
+    document = compile_workflow(lane_flow("{labels.sprint}:{ctx.repo}"))
+
+    assert document["locks"] == {"lane": {"key": "{labels.sprint}:{ctx.repo}"}}
+    assert document["states"]["merging"]["holds"] == "lane"
+    assert document["states"]["ci"]["holds"] == "lane"
+    assert "holds" not in compile_workflow(sdlc_like())["states"]["coding"]
+
+    assert "lock 'lane': ctx.nope is not a field of Ticket" in refused(lane_flow("{ctx.nope}"))
+    assert "lock 'lane': ctx.points is not a string field of Ticket" in refused(
+        lane_flow("{ctx.points}")
+    )
+    assert "lock 'lane': ctx.brief is not a string field of Ticket" in refused(
+        lane_flow("{ctx.brief}")
+    )
+    assert "lock 'lane' reads ctx.repo, but the workflow has no context model" in refused(
+        lane_flow("{ctx.repo}", context=None)
+    )
+    validate(lane_flow("{labels.sprint}", context=None))
+
+
+def sdlc_like() -> Workflow:
+    flow = Workflow("w", context=Ticket)
+    coding = flow.state("coding")
+    flow.transition(START, coding)
+    flow.transition(coding, END, on=flow.event("done"))
+    return flow
+
+
+def test_a_lock_key_template_is_checked_when_declared() -> None:
+    flow = Workflow("w")
+    with pytest.raises(DefinitionError, match="lock 'lane': the key"):
+        flow.lock("lane", key="{repo}")
+    with pytest.raises(DefinitionError, match="lock name 'Lane' is not valid"):
+        flow.lock("Lane", key="x")
+    flow.lock("lane", key="x")
+    with pytest.raises(DefinitionError, match="lock 'lane' is already declared"):
+        flow.lock("lane", key="y")
+
+
+def test_holds_names_a_lock_of_this_workflow_and_not_a_parallel_state() -> None:
+    other = Workflow("other")
+    elsewhere = other.lock("lane", key="x")
+    flow = Workflow("w")
+    with pytest.raises(DefinitionError, match="holds must name a lock of 'w'"):
+        flow.state("merging", holds=elsewhere)
+    lane = flow.lock("lane", key="x")
+    child = Workflow("child")
+    step = child.state("step")
+    child.transition(START, step)
+    child.transition(step, END, on=child.event("done"))
+    with pytest.raises(DefinitionError, match="holds is for a state with a routine"):
+        flow.state("fan", parallel=[child], holds=lane)
+
+
+def test_one_lock_name_has_one_key_across_the_document() -> None:
+    child = Workflow("child", context=Ticket)
+    step = child.state("step", holds=child.lock("lane", key="{ctx.priority}"))
+    child.transition(START, step)
+    child.transition(step, END, on=child.event("done"))
+    flow = Workflow("w", context=Ticket)
+    fan = flow.state("fan", parallel=[child], inputs=["repo"], holds=None)
+    work = flow.state("work", holds=flow.lock("lane", key="{ctx.repo}"))
+    flow.transition(START, work)
+    flow.transition(work, fan, on=flow.event("go"))
+    flow.transition(fan, END, on="joined")
+
+    assert (
+        "lock 'lane' has the key '{ctx.repo}' in 'w' and '{ctx.priority}' in 'child'; "
+        "one lock name has one key" in refused(flow)
+    )
+
+
+def test_a_lock_key_and_holds_of_the_wrong_type_are_refused() -> None:
+    flow = Workflow("w")
+    with pytest.raises(DefinitionError, match="the key is a template string"):
+        flow.lock("lane", key=3)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(DefinitionError, match="holds must name a lock of 'w'"):
+        flow.state("merging", holds="lane")  # pyright: ignore[reportArgumentType]

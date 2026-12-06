@@ -325,6 +325,23 @@ class Client:
         """
         return self._object("GET", f"/holders/{_segment(holder)}")
 
+    def lock(self, name: str, key: str) -> dict[str, Any]:
+        """Read who holds a lock key now, and who waits for it.
+
+        Args:
+            name: The lock's name, as `flow.lock` declares it.
+            key: The rendered key, for example `s1:acme/api`.
+
+        Returns:
+            `{"name", "key", "holder_token": id or None, "queue": [token ids]}`, the
+                first in line first. The lock is the one of the caller's scope.
+
+        Raises:
+            Refused: The workflow has no such lock (422, `invalid_argument`), or the
+                caller may not read (403).
+        """
+        return self._object("GET", f"/locks/{_segment(name)}", params=[("key", key)])
+
     def release_holder(self, token: str, at: datetime | str | None = None) -> dict[str, Any]:
         """Fire `holder_lost` at a token: its holder is released from the task. With
         `at`, a timer fires it then, and a second call replaces the timer.
@@ -403,8 +420,9 @@ class Client:
         body: dict[str, Any] | None = None,
         *,
         headers: dict[str, str] | None = None,
+        params: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
-        answer = self._call(method, path, body, headers=headers)
+        answer = self._call(method, path, body, headers=headers, params=params)
         if not isinstance(answer, dict):
             raise ClientError(self._not_ours())
         return cast("dict[str, Any]", answer)

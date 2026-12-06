@@ -1,4 +1,4 @@
-"""What the control plane shows about holders: read-only, frozen values."""
+"""What the control plane shows about holders and locks: read-only, frozen values."""
 
 from __future__ import annotations
 
@@ -74,4 +74,25 @@ class ReleaseAll:
             "released": list(self.released),
             "skipped": list(self.skipped),
             "refused": list(self.refused),
+        }
+
+
+@dataclass(frozen=True)
+class LockState:
+    """One lock key, as the control plane sees it now: who holds it, and who waits."""
+
+    name: str
+    key: str
+    holder_token: str | None
+    """The token that holds the lock; None: nobody holds it."""
+    queue: list[str] = field(default_factory=list[str])
+    """The tokens that wait for it, first in line first."""
+
+    def to_json(self) -> dict[str, Any]:
+        """The lock as the HTTP API sends it."""
+        return {
+            "name": self.name,
+            "key": self.key,
+            "holder_token": self.holder_token,
+            "queue": list(self.queue),
         }

@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from stateous.model.branches import Branches
 from stateous.model.durations import duration_problem
 from stateous.model.guards import Guard, GuardError, parse_guard
+from stateous.model.lock_keys import parse_key
 
 STARTED = "__started__"
 """The event a token leaves START on. The engine fires it as the token starts."""
@@ -127,6 +128,21 @@ class State:
     quiet_after: str | None = None
     """How long a holder may stay silent before the token gets `holder_quiet`. None: the
     control plane's `quiet_after`."""
+    holds: str | None = None
+    """The name of the lock that a token holds while it is in this state (see the docs,
+    Concepts > Locks)."""
+
+
+@dataclass(frozen=True, eq=False)
+class Lock:
+    """A lock: one token at a time per key; the others wait in order (see the docs,
+    Concepts > Locks)."""
+
+    name: str
+    key: str
+    """The key's template: literal text with `{labels.<key>}` and `{ctx.<field>}` parts."""
+    workflow: str
+    """The declaring workflow's name."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -195,6 +211,8 @@ class Workflow:
         """The declared events, by name. Stateous's own events are not among them."""
         self.collected: dict[str, int] = {}
         """The Stateous events that have a collector, with its retries."""
+        self.locks: dict[str, Lock] = {}
+        """The declared locks, by name, in declaration order."""
         self.transitions: list[Transition] = []
         """The declared transitions, in declaration order."""
 
@@ -212,6 +230,7 @@ class Workflow:
         on_silence: Literal["retry", "wait"] = "retry",
         run_limit: str | None = None,
         quiet_after: str | None = None,
+        holds: Lock | None = None,
     ) -> State:
         """Add a state to the workflow.
 
@@ -253,6 +272,9 @@ class Workflow:
                 token gets `holder_quiet`, for example `"5m"`. Contact is any claim,
                 heartbeat, report, note or memory call of the holder. None: the control
                 plane's `quiet_after`, 15 minutes by default.
+            holds: A lock of this workflow (`flow.lock`). A token in the state holds the
+                lock for its key, and other tokens with that key wait in order. Moving to
+                another state that holds the same lock keeps it. None: no lock.
 
         Returns:
             The state, to use in transitions.
@@ -264,7 +286,8 @@ class Workflow:
                 state. Or `same_holder_of` is not another state of this workflow
                 with a routine, or `on_silence` is not `"retry"` or `"wait"`. Or
                 `run_limit` or `quiet_after` is not a duration, or the state is a
-                parallel state.
+                parallel state. Or `holds` is not a lock of this workflow, or is given
+                on a parallel state.
         """
         if name in (START.name, END.name):
             raise DefinitionError(
@@ -310,6 +333,7 @@ class Workflow:
                 )
             _check_into(f"state {name!r}", self.context, into, Branches)
         named = self._same_holder_of(name, same_holder_of)
+        held = self._holds(name, holds, children)
         if on_silence not in SILENCES:
             raise DefinitionError(
                 f"state {name!r}: on_silence must be 'retry' or 'wait', not {on_silence!r}"
@@ -327,8 +351,62 @@ class Workflow:
             on_silence=on_silence,
             run_limit=run_limit,
             quiet_after=quiet_after,
+            holds=held,
         )
         self.states[name] = declared
+        return declared
+
+    def _holds(self, name: str, lock: Lock | None, children: tuple[Workflow, ...]) -> str | None:
+        """The name of the lock that `holds` gives, checked: a lock of this workflow, on
+        a state with a routine."""
+        if lock is None:
+            return None
+        found = cast("object", lock)  # as given: a user can pass anything
+        if not isinstance(found, Lock) or self.locks.get(lock.name) is not lock:
+            raise DefinitionError(
+                f"state {name!r}: holds must name a lock of {self.name!r}, from flow.lock(...)"
+            )
+        if children:
+            raise DefinitionError(
+                f"state {name!r}: holds is for a state with a routine; a parallel state has no task"
+            )
+        return lock.name
+
+    def lock(self, name: str, key: str) -> Lock:
+        """Add a lock: one token at a time per key. A state takes it with `holds=`.
+
+        ```python
+        lane = flow.lock("sprint_branch", key="{labels.sprint}:{ctx.repo}")
+        merging = flow.state("merging", holds=lane)
+        ```
+
+        Args:
+            name: The lock's name, like a state name. One name has one key across
+                the graph file, child workflows included.
+            key: The key's template: literal text with `{labels.<key>}` and
+                `{ctx.<field>}` parts. Each token renders it when it enters a state
+                that holds the lock: 1 to 256 characters. Compile checks that each
+                `ctx` field is a string field of the context model.
+
+        Returns:
+            The lock, for `state(holds=...)`.
+
+        Raises:
+            DefinitionError: The name is not valid or is used, or the key is not a
+                template.
+        """
+        _check_name("lock", name)
+        if name in self.locks:
+            raise DefinitionError(f"lock {name!r} is already declared")
+        given = cast("object", key)  # as given: a user can pass anything
+        if not isinstance(given, str):
+            raise DefinitionError(f"lock {name!r}: the key is a template string, not {key!r}")
+        try:
+            parse_key(key)
+        except ValueError as error:
+            raise DefinitionError(f"lock {name!r}: the key {key!r}: {error}") from None
+        declared = Lock(name, key=key, workflow=self.name)
+        self.locks[name] = declared
         return declared
 
     def _same_holder_of(self, name: str, named: State | None) -> str | None:

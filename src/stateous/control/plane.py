@@ -59,7 +59,7 @@ from stateous.control.scope import (
     scope_digest,
 )
 from stateous.control.store import Store
-from stateous.control.views import Holder, ReleaseAll
+from stateous.control.views import Holder, LockState, ReleaseAll
 from stateous.model.durations import duration_problem, parse_duration
 from stateous.model.graph_file import load_graph
 from stateous.model.wire import Outcome, TaskGrant
@@ -566,6 +566,18 @@ class ControlPlane:
             tasks=tasks,
         )
 
+    def lock(self, name: str, key: str, *, scope: Scope = None, caller: object = None) -> LockState:
+        """Who holds the lock `name` for `key` now, and who waits, first in line first.
+        Locks are kept for each scope: the call's scope. An unknown lock name is
+        `InvalidArgument`, and so is `ALL_SCOPES`. The authorizer checks `read` with the
+        scope's labels."""
+        in_scope = self._scope(scope, caller)
+        if isinstance(in_scope, AllScopes):
+            raise InvalidArgument("locks are kept for each scope; give scope= with its values")
+        self._allow(caller, "read", in_scope or {})
+        digest = "" if in_scope is None else scope_digest(in_scope)
+        return self._engine.lock_state(name, key, digest=digest)
+
     # ── scopes ──────────────────────────────────────────────────────────
 
     def _scope(self, scope: Scope, caller: object) -> dict[str, str] | AllScopes | None:
@@ -934,6 +946,9 @@ class AsCaller:
 
     def holder(self, holder: str) -> Holder:
         return self.plane.holder(holder, caller=self.caller)
+
+    def lock(self, name: str, key: str) -> LockState:
+        return self.plane.lock(name, key, caller=self.caller)
 
     def note(self, task: int, text: str, *, supervisor: str, attempt: int | None = None) -> None:
         self.plane.note(task, text, supervisor=supervisor, attempt=attempt, caller=self.caller)

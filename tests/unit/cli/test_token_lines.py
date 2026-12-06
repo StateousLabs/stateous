@@ -89,6 +89,13 @@ def test_a_purged_line_counts_the_children() -> None:
             "the collector of answer_noted failed (task 9); the token did not move",
         ),
         ("timer_fired", {"event": "stuck"}, "timer fired: stuck"),
+        (
+            "lock_waiting",
+            {"lock": "lane", "key": "s1:r", "position": 2},
+            "waits for the lock lane (s1:r), place 2 in line",
+        ),
+        ("lock_acquired", {"lock": "lane", "key": "s1:r"}, "took the lock lane (s1:r)"),
+        ("lock_released", {"lock": "lane", "key": "s1:r"}, "let go of the lock lane (s1:r)"),
         ("note", {"task": 4, "text": "tests run"}, "tests run"),
         (
             "memory_set",

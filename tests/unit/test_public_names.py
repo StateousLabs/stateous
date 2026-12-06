@@ -29,6 +29,7 @@ def test_the_public_names_are_the_contracts() -> None:
         "InvalidContext",
         "InvalidPayload",
         "InvalidTokenId",
+        "LockState",
         "NoHolder",
         "NoHolderLost",
         "Notice",

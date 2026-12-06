@@ -32,7 +32,8 @@ orders-supervisor/           the supervisor's folder: on any computer
 | `stateous` | The format of the graph file. It is `1`. |
 | `workflow` | The workflow's name. |
 | `context` | The name of the context model, if the workflow has one. |
-| `states` | Each state, with its `emits`, and its `timeout` and `retries` if they are set. A parallel state has `parallel`, `join` and `inputs`. |
+| `locks` | Only with locks: each lock's name, with its `key` template. |
+| `states` | Each state, with its `emits`, and its `timeout` and `retries` if they are set. A parallel state has `parallel`, `join` and `inputs`. A state that holds a lock has `holds`, the lock's name. |
 | `events` | Each event, with the name of its `payload` model if it has one. An event with a collector has `collect: true`, and `retries` if it is not 0. |
 | `collect` | Only with a collector for one of Stateous's events: `holder_quiet`, `holder_back` or `run_limit`, each with its `retries`. |
 | `transitions` | Each transition: `from`, `to`, `on`, and `when` or `otherwise` for a guard. START is `__start__` and END is `__end__`. |

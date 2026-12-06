@@ -13,6 +13,7 @@ from typing import Any, cast
 
 from stateous.model.durations import duration_problem
 from stateous.model.holder_loops import holder_lost_loops
+from stateous.model.lock_keys import parse_key
 from stateous.model.workflow import COLLECTABLE, SILENCES
 
 FORMAT = 1
@@ -107,6 +108,8 @@ def _refuse_bad_settings(document: dict[str, Any]) -> None:
     _refuse_bad_events(document["events"])
     _refuse_bad_collect(document)
     _refuse_holder_lost_loops(document)
+    keys: dict[str, str] = {}
+    _refuse_bad_locks(document, keys)
     for name, body in workflows.items():
         found = cast("dict[str, Any]", body) if isinstance(body, dict) else {}
         for key in CHILD_REQUIRED:
@@ -116,6 +119,40 @@ def _refuse_bad_settings(document: dict[str, Any]) -> None:
         _refuse_bad_events(found["events"])
         _refuse_bad_collect(found)
         _refuse_holder_lost_loops(found)
+        _refuse_bad_locks(found, keys)
+
+
+def _refuse_bad_locks(body: dict[str, Any], keys: dict[str, str]) -> None:
+    """A workflow's `locks` maps each name to `{"key": template}`; one name has one key
+    across the file (`keys` has the ones seen before). A state's `holds` names a lock of
+    the same body, on a state with a routine."""
+    locks: Any = body.get("locks", {})
+    if not isinstance(locks, dict):
+        raise GraphFileError("the graph file's 'locks' is not an object")
+    for name, spec in cast("dict[str, Any]", locks).items():
+        template: Any = cast("dict[str, Any]", spec).get("key") if isinstance(spec, dict) else None
+        if not isinstance(template, str):
+            raise GraphFileError(f"the graph file's lock {name!r} has no 'key' template")
+        try:
+            parse_key(template)
+        except ValueError as error:
+            raise GraphFileError(f"the graph file's lock {name!r}: {error}") from None
+        if keys.setdefault(name, template) != template:
+            raise GraphFileError(
+                f"the graph file's lock {name!r} has two keys; one lock name has one key"
+            )
+    for state, options in cast("dict[str, Any]", body["states"]).items():
+        held: Any = cast("dict[str, Any]", options).get("holds")
+        if held is None:
+            continue
+        if not isinstance(held, str) or held not in locks:
+            raise GraphFileError(
+                f"the graph file's state {state!r}: 'holds' names a lock that 'locks' does not have"
+            )
+        if "parallel" in cast("dict[str, Any]", options):
+            raise GraphFileError(
+                f"the graph file's state {state!r}: 'holds' is for a state with a routine"
+            )
 
 
 def _refuse_bad_events(events: Any) -> None:

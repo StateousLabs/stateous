@@ -109,6 +109,10 @@ A program outside uses `Client` to start, fire, read and steer tokens. Each meth
 
 ::: stateous.ReleaseAll
 
+`ControlPlane.lock` answers a `LockState`: who holds one key of a lock, and who waits. See [Locks](../concepts/locks.md).
+
+::: stateous.LockState
+
 A notice tells your handler of a change. See [Notices](../concepts/notices.md).
 
 ::: stateous.Notice

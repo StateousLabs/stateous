@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator, ValidationError
 
 from stateous.model.graph_file import checksum, structure
 from stateous.model.guards import Guard, parse_guard
+from stateous.model.lock_keys import KeyPart, parse_key
 
 START = "__start__"
 END = "__end__"
@@ -58,6 +59,16 @@ class StateSpec:
     """How long each attempt may run, from its claim."""
     quiet_after: str | None = None
     """How long a holder may stay silent before `holder_quiet`; None: the plane's."""
+    holds: str | None = None
+    """The lock that a token holds in this state, by name; None: no lock."""
+
+
+@dataclass(frozen=True)
+class LockSpec:
+    """A lock of the workflow: its name and its key's template, parsed."""
+
+    name: str
+    parts: tuple[KeyPart, ...]
 
 
 @dataclass(frozen=True)
@@ -84,6 +95,10 @@ class Graph:
         self._context: str | None = body.get("context")
         self._events: dict[str, dict[str, Any]] = body["events"]
         self._collect: dict[str, dict[str, Any]] = body.get("collect", {})
+        self._locks = {
+            name: LockSpec(name, parse_key(spec["key"]))
+            for name, spec in cast("dict[str, dict[str, Any]]", body.get("locks", {})).items()
+        }
         self._states = {
             name: _state(name, spec)
             for name, spec in cast("dict[str, dict[str, Any]]", body["states"]).items()
@@ -113,6 +128,15 @@ class Graph:
     def states(self) -> Mapping[str, StateSpec]:
         """The workflow's states, by name."""
         return self._states
+
+    def lock(self, name: str) -> LockSpec:
+        """The workflow's lock `name`; `KeyError` when it has none of that name."""
+        return self._locks[name]
+
+    @property
+    def locks(self) -> Mapping[str, LockSpec]:
+        """The workflow's locks, by name."""
+        return self._locks
 
     def declares(self, event: str) -> bool:
         """Whether the workflow declares `event`. Stateous's own events are not declared."""
@@ -195,6 +219,7 @@ def _state(name: str, spec: dict[str, Any]) -> StateSpec:
         on_silence=spec.get("on_silence", "retry"),
         run_limit=spec.get("run_limit"),
         quiet_after=spec.get("quiet_after"),
+        holds=spec.get("holds"),
     )
 
 

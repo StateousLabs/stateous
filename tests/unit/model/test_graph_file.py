@@ -361,3 +361,46 @@ def test_a_bad_collect_section_is_refused(
 
     with pytest.raises(GraphFileError, match=reason):
         load_graph(json.dumps(sdlc_document))
+
+
+def test_a_graph_file_with_locks_loads(sdlc_document: dict[str, Any]) -> None:
+    sdlc_document["locks"] = {"lane": {"key": "{ctx.repo}"}}
+    sdlc_document["states"]["coding"]["holds"] = "lane"
+
+    assert load_graph(json.dumps(sdlc_document)) == sdlc_document
+
+
+@pytest.mark.parametrize(
+    ("locks", "holds", "reason"),
+    [
+        (["lane"], None, "'locks' is not an object"),
+        ({"lane": {}}, None, "lock 'lane' has no 'key' template"),
+        ({"lane": {"key": "{repo}"}}, None, "lock 'lane': the part {repo}"),
+        ({"lane": {"key": "x"}}, "other", "state 'coding': 'holds' names a lock"),
+    ],
+)
+def test_bad_locks_are_refused(
+    sdlc_document: dict[str, Any], locks: Any, holds: str | None, reason: str
+) -> None:
+    sdlc_document["locks"] = locks
+    if holds is not None:
+        sdlc_document["states"]["coding"]["holds"] = holds
+
+    with pytest.raises(GraphFileError, match=reason):
+        load_graph(json.dumps(sdlc_document))
+
+
+def test_holds_on_a_parallel_state_and_two_keys_for_one_lock_are_refused() -> None:
+    document = parallel_document()
+    document["locks"] = {"lane": {"key": "x"}}
+    parallel = next(name for name, s in document["states"].items() if "parallel" in s)
+    document["states"][parallel]["holds"] = "lane"
+    with pytest.raises(GraphFileError, match="'holds' is for a state with a routine"):
+        load_graph(json.dumps(document))
+
+    document = parallel_document()
+    document["locks"] = {"lane": {"key": "x"}}
+    child = next(iter(document["workflows"].values()))
+    child["locks"] = {"lane": {"key": "y"}}
+    with pytest.raises(GraphFileError, match="lock 'lane' has two keys"):
+        load_graph(json.dumps(document))

@@ -32,6 +32,7 @@ WORDS = [
     "holder",
     "presence",
     "collector",
+    "lock",
     "routine",
     "supervisor",
     "control plane",
@@ -61,6 +62,7 @@ INSIDE_WORDS = [
     "held event",
     "purge",
     "reservation",
+    "lock queue",
 ]
 """The words of how Stateous works inside. `inside/words.md` defines each one."""
 
@@ -156,6 +158,23 @@ FACTS: dict[str, list[str]] = {
         "`event_not_allowed`",
         "`event_dropped`",
         "handle 'run_limit' with a transition or a collector",
+    ],
+    "concepts/locks.md": [
+        "flow.lock(",
+        "holds=",
+        "`lock_wait`",
+        "`lock_waiting`",
+        "`lock_acquired`",
+        "`lock_released`",
+        "1 to 256 characters",
+        "`invalid_context`",
+        "the key changed from 'a' to 'b' while held",
+        "before the releasing call returns",
+        "The clock grants a free lock that still has waiters",
+        "A paused token keeps its lock",
+        "`GET /locks/{name}?key=...`",
+        "`LockState`",
+        "Position 0",
     ],
     "concepts/guards.md": [
         "when=",

@@ -17,6 +17,7 @@ from stateous.control.engine import (
     TaskNotHeld,
     TokenNotActive,
     TokenNotFound,
+    _Refusal,  # pyright: ignore[reportPrivateUsage]
 )
 from stateous.control.errors import ControlPlaneError
 from stateous.model.wire import EventRecord, Outcome, TaskGrant
@@ -506,8 +507,8 @@ def test_a_report_that_routing_refuses_after_the_decision_raises(
     engine.start("T-1", TICKET)
     grant = claimed(engine)
 
-    def refuses(*_: object, **__: object) -> str:
-        return "a refusal the decision did not foresee"
+    def refuses(*_: object, **__: object) -> _Refusal:
+        return _Refusal("a refusal the decision did not foresee")
 
     monkeypatch.setattr(engine, "_route", refuses)
 
