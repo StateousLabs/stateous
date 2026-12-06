@@ -106,7 +106,7 @@ A condition on a transition, written in `when=`. It reads the context, the paylo
 
 ### timer
 
-An event that the clock fires later, if the token is still in the same state. A state's `timeout=` is a timer too. See [Timers and timeouts](timers.md).
+An event that the clock fires later, if the token is still in the same state. A state's `timeout=` is a timer too. So is a **run limit**: `run_limit=` sets how long one attempt may run, counted from its claim. See [Timers and timeouts](timers.md).
 
 ### attempt
 

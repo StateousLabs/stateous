@@ -54,6 +54,8 @@ class StateSpec:
     """The state whose latest holder this state's task is reserved for."""
     on_silence: str = "retry"
     """`wait`: a lease that ends is silence, not a failed attempt."""
+    run_limit: str | None = None
+    """How long each attempt may run, from its claim."""
 
 
 @dataclass(frozen=True)
@@ -173,6 +175,7 @@ def _state(name: str, spec: dict[str, Any]) -> StateSpec:
         into=spec.get("into"),
         same_holder_of=spec.get("same_holder_of"),
         on_silence=spec.get("on_silence", "retry"),
+        run_limit=spec.get("run_limit"),
     )
 
 

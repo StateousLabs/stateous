@@ -51,6 +51,7 @@ In `flow.py`, make the workflow with `Workflow(name, context=Model)`. Then add t
 | `flow.state(name, timeout=None, retries=0)` | A state. After `timeout`, the token gets the event `timeout`. A failed task is tried again `retries` times, counted by failures. Then the token gets the event `error`. |
 | `flow.state(name, same_holder_of=state)` | A state whose task is reserved for the holder of the token's latest task of `state`. See [Holders](../concepts/holders.md). |
 | `flow.state(name, on_silence="wait")` | A state where an ended lease is silence, not a failed attempt. The task is reserved for its holder, and the state needs a transition on `holder_lost`. The default is `"retry"`. See [Holders](../concepts/holders.md). |
+| `flow.state(name, run_limit="60m")` | A state where each attempt may run 60 minutes, counted from its claim. Then the token gets the event `run_limit`, and the state needs a transition on it. A parallel state takes none. See [Timers and timeouts](../concepts/timers.md). |
 | `flow.state(name, parallel=[wf, ...], join="all", inputs=[keys], timeout=None)` | A parallel state. See [Parallel and nested work](../concepts/parallel.md). |
 | `flow.event(name, payload=Model, into=None)` | An event. `payload` is optional. `into="key"` keeps the payload in the context, as `ctx["key"]`. The field must be in the context model. |
 | `flow.transition(source, target, on=event, when=None, otherwise=False)` | Where an event takes a token. |
@@ -146,6 +147,7 @@ These are frequent errors, and what to do:
 | `the guards ... can both be true` | Make the guards exclusive, or make one transition `otherwise=True`. |
 | `has guarded transitions and an unguarded one` | Mark the transition without a guard `otherwise=True`. |
 | `a path from START reaches it without passing 'Y' (same_holder_of)` | Make each path into the state pass the state `Y` that `same_holder_of` names. |
+| `handle 'run_limit' with a transition or a collector` | Add a transition on `run_limit` to a state that has `run_limit=`. |
 | `add a transition on 'holder_lost'` | Give a state with `same_holder_of` or `on_silence="wait"` a transition on `holder_lost`. |
 | `its holder_lost transitions can loop back through same_holder_of states` | Send `holder_lost` to a state without `same_holder_of`. |
 | `is not a duration` | Write a duration such as `30s`, `10m`, `6h` or `2d`. |

@@ -56,6 +56,7 @@ from stateous.control.graph import (
     ERROR,
     JOINED,
     OWN_EVENTS,
+    RUN_LIMIT,
     START,
     STARTED,
     TIMEOUT,
@@ -771,12 +772,22 @@ class Engine:
                 return None
             task, reserved = claimed
             task.lease_until = tx.now + self.lease
+            self._start_run_limit(tx, task, claimer)
             tx.append(
                 task.token, "task_claimed",
                 task=task.id, supervisor=supervisor, holder=claimer, attempt=task.attempt,
                 reserved=reserved,
             )  # fmt: skip
             return self._grant(tx, task, reserved=reserved)
+
+    def _start_run_limit(self, tx: Transaction, task: tables.Task, holder: str) -> None:
+        """A claim starts the attempt's run limit, if its state has one: the timer is tied
+        to this attempt and counts from now."""
+        row = self._existing(tx, task.token)
+        limit = self._graph(row).state(task.state).run_limit
+        if limit is not None:
+            payload = {"holder": holder, "attempt": task.attempt}
+            self._set_timer(tx, row, RUN_LIMIT, payload, parse_duration(limit), kind="run_limit")
 
     def _repeat(
         self,
@@ -1008,6 +1019,7 @@ class Engine:
         if outcome.kind == "waiting":
             self._apply(tx, row, outcome.context, outcome.schedules, context)
             task.status, task.lease_until = "waiting", None
+            self._cancel_run_limits(tx, row.token)
             tx.append(row.token, "task_waiting", task=task.id)
             return Fired(_shown(tx, row))
         event = outcome.event or ""
@@ -1034,6 +1046,7 @@ class Engine:
                 changes=outcome.context, schedules=outcome.schedules,
             )  # fmt: skip
             task.status, task.lease_until = "done", None
+            self._cancel_run_limits(tx, row.token)
             tx.append(row.token, "task_done", task=task.id)
             return Fired(_shown(tx, row))
         self._apply(tx, row, outcome.context, outcome.schedules, context)
@@ -1080,6 +1093,7 @@ class Engine:
         tx.append(row.token, "task_failed", task=task.id, error=error)
         task.lease_until = None
         task.failures += 1
+        self._cancel_run_limits(tx, row.token)
         if task.failures <= graph.state(task.state).retries:
             task.status, task.claimed_by = "queued", None
             tx.append(row.token, "task_retrying", task=task.id, attempt=task.attempt + 1)
@@ -1089,7 +1103,6 @@ class Engine:
             for timer in tx.pending_timers(row.token):
                 if timer.kind == "timer":
                     timer.status = "cancelled"
-            self._cancel_run_limits(tx, row.token)
             return
         task.status = "failed"
         tx.notify(row, "task_failed", workflow=graph.name, state=task.state)
@@ -1187,6 +1200,19 @@ class Engine:
                 row = self._existing(tx, timer.token)
                 if row.status != "active" or (row.state, row.visit) != (timer.state, timer.visit):
                     continue
+                if timer.kind == "run_limit":
+                    attempt = (timer.payload or {}).get("attempt")
+                    if not any(
+                        task.status == "claimed" and task.attempt == attempt
+                        for task in tx.open_tasks(row.token)
+                    ):
+                        timer.status = "cancelled"  # that attempt is over
+                        continue
+                    timer.status = "fired"
+                    tx.append(row.token, "timer_fired", event=timer.event)
+                    self._fire_own(tx, row, timer.event, dict(timer.payload or {}))
+                    fired += 1
+                    continue
                 timer.status = "fired"
                 tx.append(row.token, "timer_fired", event=timer.event)
                 refusal = self._route(tx, row, timer.event, timer.payload, key=None)
@@ -1197,6 +1223,29 @@ class Engine:
                         tx.append(row.token, "event_rejected", event=timer.event, reason=refusal)
                 fired += 1
         return fired
+
+    def _fire_own(
+        self, tx: Transaction, row: tables.Token, event: str, payload: dict[str, Any]
+    ) -> None:
+        """One of Stateous's own events (`holder_quiet`, `holder_back`, `holder_lost`,
+        `run_limit`), from the clock or a release. A paused token holds it. Else a
+        transition takes it; or it is recorded as `event_dropped`, with the reason, and
+        the token stays: it never fails the token, `holder_lost` included. Never
+        collected when the state has a transition on it, and the collector is not
+        there yet for the state that has none."""
+        graph = self._graph(row)
+        if row.status == "paused":
+            self._hold(tx, row, event, payload, key=None, task=None)
+            return
+        if not graph.candidates(row.state, event):
+            reason = f"no transition for {event!r} from {row.state!r}"
+        else:
+            decision = self._decide(tx, row, event, payload, row.context)
+            if not isinstance(decision, _Refusal):
+                self._take(tx, row, decision, event, payload, key=None)
+                return
+            reason = decision.reason
+        tx.append(row.token, "event_dropped", event=event, reason=reason)
 
     # ── entering, leaving, ending ───────────────────────────────────────
 

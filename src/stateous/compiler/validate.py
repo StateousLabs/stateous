@@ -96,6 +96,7 @@ def _problems(flow: Workflow) -> Iterable[str]:
     yield from _parallel_exits(flow)
     yield from _counted_events(flow)
     yield from _holder_rules(flow)
+    yield from _run_limits(flow)
 
 
 def _unreachable(flow: Workflow) -> Iterable[str]:
@@ -265,6 +266,14 @@ def _holder_rules(flow: Workflow) -> Iterable[str]:
         if not _takes(flow, state, HOLDER_LOST):
             yield f"state {state.name!r}: add a transition on {HOLDER_LOST!r}"
     yield from _holder_lost_loops(flow)
+
+
+def _run_limits(flow: Workflow) -> Iterable[str]:
+    """A state with a `run_limit` needs a transition on `run_limit`. (The collector's
+    half of this check comes with the collector.)"""
+    for state in flow.states.values():
+        if state.run_limit is not None and not _takes(flow, state, RUN_LIMIT):
+            yield f"state {state.name!r}: handle {RUN_LIMIT!r} with a transition or a collector"
 
 
 def _takes(flow: Workflow, state: State, event: str) -> bool:

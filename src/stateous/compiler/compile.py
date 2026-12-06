@@ -83,6 +83,8 @@ def _state(flow: Workflow, state: State) -> dict[str, Any]:
         out["same_holder_of"] = state.same_holder_of
     if state.on_silence == "wait":
         out["on_silence"] = "wait"
+    if state.run_limit is not None:
+        out["run_limit"] = state.run_limit
     return out
 
 

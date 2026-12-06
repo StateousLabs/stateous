@@ -49,7 +49,7 @@ Actor-initiated. A person runs `stateous compile FLOW`. `stateous init workflow`
 | | Fields |
 |---|---|
 | In | `flow.py` (a `Workflow`: name, context model, states, events, transitions) and `schemas.py` (the models). |
-| Out | The graph document: `stateous` (the file format, 1), `workflow`, `context`, `states` (each with `emits`, or `parallel`, `join`, `inputs`, `into`; and `timeout`, `retries`), `events` (each with `payload` and `into`), `transitions` (`from`, `to`, `on`, `when`, `otherwise`), `workflows` (the child workflows), `schemas`. |
+| Out | The graph document: `stateous` (the file format, 1), `workflow`, `context`, `states` (each with `emits`, or `parallel`, `join`, `inputs`, `into`; and `timeout`, `retries`, `run_limit`), `events` (each with `payload` and `into`), `transitions` (`from`, `to`, `on`, `when`, `otherwise`), `workflows` (the child workflows), `schemas`. |
 
 ## Serve
 
@@ -188,7 +188,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 2. The control plane works out the holder of the call: the supervisor name, or what `holder_of` returns. A bad holder id is refused before anything changes.
 3. If the id repeats the supervisor's last claim, and its holder still holds that attempt, the control plane gives the same task again. It renews the lease.
 4. Else it looks at 20 tasks of these states whose tokens are active. It takes those reserved for the claim's holder first, then the queued ones. Each group is oldest first. A task reserved for another holder is never a candidate. On Postgres, it skips a task whose token is locked by a different request.
-5. It marks the task `claimed`, and records its holder and the time. A reserved task loses its reservation. It adds 1 to its attempt, and sets a lease of 2 minutes.
+5. It marks the task `claimed`, and records its holder and the time. A reserved task loses its reservation. It adds 1 to its attempt, and sets a lease of 2 minutes. If the state has a `run_limit`, it sets a timer of kind `run_limit` for this attempt, with `holder` and `attempt`.
 6. It keeps the request id and the task in the table `claims`.
 7. It answers the grant: the task, with the token's context, the routine's memory and `reserved`.
 8. The supervisor runs the routine of the state. After a lost answer, it sends the claim again with the same id.
@@ -214,7 +214,7 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 | | Fields |
 |---|---|
 | In | `supervisor`, `states` (a child's state is `<workflow>/<state>`), `request`. |
-| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`), `reserved`. `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. |
+| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`), `reserved`. `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. `timers`: a row of kind `run_limit`, for a state with a run limit. |
 
 ## Heartbeat
 
@@ -264,7 +264,7 @@ Event-initiated: a routine returned or raised. Also actor-initiated: someone rep
 2. The supervisor turns the result into an outcome: an event, `waiting` for `None`, or `failed` for an exception or a bad result.
 3. It waits until the notes and memory writes are sent. Then it writes the report to the outbox, and sends it with the attempt of its grant.
 4. The control plane checks that the task is still worked on, by the holder of the call, on this attempt.
-5. `failed`: it counts a failed attempt. It queues the task again while retries are left. Else the token gets the event `error`, or fails.
+5. A report of any kind stops the attempt's run limit. `failed`: it counts a failed attempt. It queues the task again while retries are left. Else the token gets the event `error`, or fails.
 6. `waiting`: it saves the context changes and the timers, and the task waits.
 7. An event: it checks the event and the payload, and chooses the transition with the changed context. A paused token holds the event.
 8. It saves the context changes and the timers, and moves the token as in [Fire an event](#fire-an-event).
@@ -349,9 +349,10 @@ Scheduled. Each tick of the clock of [Serve](#serve) looks for pending timers th
 
 1. Find each pending timer that is due, in the order of its time.
 2. For each timer, in its own transaction: read it again. Skip it when the token is not active, or when the token left the state and visit of the timer.
-3. Mark the timer `fired`, and record `timer_fired`.
-4. Route its event as in [Fire an event](#fire-an-event).
-5. When the event cannot move the token: a timeout fails the token. A routine's timer records the refusal, and the token stays.
+3. For a run limit: skip it, and cancel it, unless the task of the token is still claimed at the attempt that the timer names.
+4. Mark the timer `fired`, and record `timer_fired`.
+5. Route its event as in [Fire an event](#fire-an-event). A run limit goes to the own-event step instead: a transition on `run_limit` takes it; else, or when every guard misses, record `event_dropped` with the reason, and the token stays.
+6. When the event cannot move the token: a timeout fails the token. A routine's timer records the refusal, and the token stays.
 
 **Actors**
 
@@ -366,13 +367,14 @@ Scheduled. Each tick of the clock of [Serve](#serve) looks for pending timers th
 | success | Ledger: `timer_fired` (`event`), then `event_accepted` and the move. |
 | a timeout that no transition takes | Ledger: `timer_fired`, then `failed` with the reason `'coding' timed out: ...`. |
 | a routine's timer that cannot move the token | Ledger: `timer_fired`, `event_rejected`. |
+| a run limit that no transition takes | Ledger: `timer_fired`, `event_dropped` (`event`, `reason`). The token stays. |
 | the token left the state | Nothing. A move cancels the timers of the state. |
 
 **Data**
 
 | | Fields |
 |---|---|
-| In | `timers`: `token`, `state`, `visit`, `event`, `payload`, `due_at`, `kind` (`timeout` or `timer`). |
+| In | `timers`: `token`, `state`, `visit`, `event`, `payload`, `due_at`, `kind` (`timeout`, `timer`, `run_limit` or `release`). For a run limit, `payload` is `holder` and `attempt`. |
 | Out | `timers.status` (`fired`). The token's move. |
 
 ## Pause and resume

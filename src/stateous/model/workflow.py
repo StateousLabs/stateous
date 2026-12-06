@@ -118,6 +118,8 @@ class State:
     on_silence: str = "retry"
     """What a lease that ends means: `retry` (a failed attempt) or `wait` (silence: the
     task is reserved for its holder, and no failure is counted)."""
+    run_limit: str | None = None
+    """How long each attempt may run, counted from its claim (see Concepts > Timers)."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -199,6 +201,7 @@ class Workflow:
         into: str | None = None,
         same_holder_of: State | None = None,
         on_silence: Literal["retry", "wait"] = "retry",
+        run_limit: str | None = None,
     ) -> State:
         """Add a state to the workflow.
 
@@ -231,6 +234,11 @@ class Workflow:
                 as before. `"wait"`: silence, not a failure. No failure is counted, and
                 the task is reserved for its holder until that holder claims it again.
                 The state then needs a transition on `holder_lost`.
+            run_limit: How long each attempt may run, for example `"60m"`. It counts
+                from the claim of the attempt, not from entering the state, and each
+                claim gets the full time again. Then the token gets the event
+                `run_limit`. None: no limit. A state with a run limit needs a
+                transition on `run_limit`.
 
         Returns:
             The state, to use in transitions.
@@ -240,7 +248,8 @@ class Workflow:
                 Or the timeout is not a duration, `retries` is not 0 or more, or
                 `parallel`, `join`, `inputs` or `into` breaks a rule of a parallel
                 state. Or `same_holder_of` is not another state of this workflow
-                with a routine, or `on_silence` is not `"retry"` or `"wait"`.
+                with a routine, or `on_silence` is not `"retry"` or `"wait"`. Or
+                `run_limit` is not a duration, or the state is a parallel state.
         """
         if name in (START.name, END.name):
             raise DefinitionError(
@@ -256,6 +265,14 @@ class Workflow:
                 f"state {name!r}: retries must be a whole number, 0 or more, not {retries!r}"
             )
         children = self._children(name, parallel, retries)
+        if run_limit is not None:
+            if problem := duration_problem(run_limit):
+                raise DefinitionError(f"state {name!r}: run_limit: {problem}")
+            if children:
+                raise DefinitionError(
+                    f"state {name!r}: run_limit is for a state with a routine; "
+                    "a parallel state has no task"
+                )
         if join not in JOINS:
             raise DefinitionError(f"state {name!r}: join must be 'all' or 'any', not {join!r}")
         keys: object = inputs  # as given: a user can pass anything
@@ -291,6 +308,7 @@ class Workflow:
             into=into,
             same_holder_of=named,
             on_silence=on_silence,
+            run_limit=run_limit,
         )
         self.states[name] = declared
         return declared

@@ -22,7 +22,7 @@ REQUIRED = ("stateous", "workflow", "states", "events", "transitions", "schemas"
 CHILD_REQUIRED = ("states", "events", "transitions")
 """The keys of each child workflow's body."""
 
-OPERATIONAL = ("timeout", "retries")
+OPERATIONAL = ("timeout", "retries", "run_limit")
 """A state's settings that change how its work is done, not where a token can go.
 They are not part of `structure`."""
 
@@ -37,7 +37,7 @@ def checksum(document: dict[str, Any]) -> str:
 
 
 def structure(document: dict[str, Any]) -> str:
-    """The same hash, of the document without each state's timeout and retries, in
+    """The same hash, of the document without each state's timeout, retries and run_limit, in
     the main workflow and in each child workflow. Two graph files with equal
     structure differ only in operational settings."""
     shape = {**document, "states": _shape(document.get("states", {}))}
@@ -164,6 +164,13 @@ def _refuse_bad_states(states: Any, workflows: set[str], workflow: str) -> None:
         timeout = settings.get("timeout")
         if timeout is not None and (problem := duration_problem(timeout)):
             raise GraphFileError(f"the graph file's state {name!r}: {problem}")
+        run_limit = settings.get("run_limit")
+        if run_limit is not None and (problem := duration_problem(run_limit)):
+            raise GraphFileError(f"the graph file's state {name!r}: run_limit: {problem}")
+        if run_limit is not None and "parallel" in settings:
+            raise GraphFileError(
+                f"the graph file's state {name!r}: run_limit is for a state with a routine"
+            )
         retries = settings.get("retries", 0)
         if type(retries) is not int or retries < 0:
             raise GraphFileError(

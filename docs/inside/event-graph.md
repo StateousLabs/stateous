@@ -36,6 +36,7 @@ flowchart TD
     start -->|"timer_set"| timer
     claim -->|"task_claimed: the routine runs"| beat
     claim -->|"task_claimed: the routine returns"| report
+    claim -->|"timer_set: run_limit"| timer
 
     report -->|"entered, task_queued"| claim
     report -->|"task_retrying"| claim
@@ -43,6 +44,7 @@ flowchart TD
     fire -->|"entered, task_queued"| claim
     fire -->|"task_cancelled"| beat
     timer -->|"event_accepted, task_queued"| claim
+    timer -->|"run_limit taken: task_cancelled"| beat
 
     beat -.->|"no heartbeat for 2 minutes"| lease
     lease -->|"task_retrying"| claim

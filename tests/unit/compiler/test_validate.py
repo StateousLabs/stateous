@@ -1,10 +1,14 @@
 """Whole-graph checks: they run when compiling, and report every problem at once."""
 
+from typing import Any
+
 import pytest
 from pydantic import BaseModel, create_model
 
 from stateous import END, START, Workflow
+from stateous.compiler.compile import compile_workflow
 from stateous.compiler.validate import TOP_ID_ROOM, nested_workflows, validate
+from stateous.model.graph_file import structure
 from stateous.model.workflow import DefinitionError, State
 
 from ...parallel import Review, parallel_workflow, review
@@ -551,3 +555,47 @@ def test_on_silence_wait_needs_a_holder_lost_transition() -> None:
 
     flow.transition(work, work, on="holder_lost")
     validate(flow)
+
+
+# ── run_limit ─────────────────────────────────────────────────────────────
+
+
+def test_run_limit_without_a_transition_is_refused() -> None:
+    flow = Workflow("w")
+    work = flow.state("work", run_limit="60m")
+    flow.transition(START, work)
+    flow.transition(work, END, on=flow.event("done"))
+
+    assert "state 'work': handle 'run_limit' with a transition or a collector" in refused(flow)
+
+    flow.transition(work, END, on="run_limit")
+    validate(flow)
+
+
+def test_run_limit_on_a_parallel_state_is_refused() -> None:
+    child = Workflow("child")
+    step = child.state("step")
+    child.transition(START, step)
+    child.transition(step, END, on=child.event("done"))
+    flow = Workflow("w")
+    with pytest.raises(DefinitionError, match="run_limit is for a state with a routine"):
+        flow.state("fan", parallel=[child], run_limit="1h")
+
+
+def test_run_limit_must_be_a_duration() -> None:
+    with pytest.raises(DefinitionError, match="state 'work': run_limit"):
+        Workflow("w").state("work", run_limit="soon")
+
+
+def test_run_limit_is_operational() -> None:
+    def graph(limit: str | None) -> dict[str, Any]:
+        flow = Workflow("w")
+        work = flow.state("work", run_limit=limit)
+        flow.transition(START, work)
+        flow.transition(work, END, on=flow.event("done"))
+        flow.transition(work, END, on="run_limit")
+        return compile_workflow(flow)
+
+    short, long, none = graph("10m"), graph("2h"), graph(None)
+    assert short != long
+    assert structure(short) == structure(long) == structure(none)
