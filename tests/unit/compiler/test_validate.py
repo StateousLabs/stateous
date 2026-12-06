@@ -617,3 +617,32 @@ def test_quiet_after_is_operational() -> None:
 def test_quiet_after_must_be_a_duration() -> None:
     with pytest.raises(DefinitionError, match="state 'work': quiet_after"):
         Workflow("w").state("work", quiet_after="soon")
+
+
+def test_a_run_limit_state_is_handled_by_a_collector_too() -> None:
+    flow = Workflow("w")
+    work = flow.state("work", run_limit="60m")
+    flow.transition(START, work)
+    flow.transition(work, END, on=flow.event("done"))
+    assert "handle 'run_limit' with a transition or a collector" in refused(flow)
+
+    flow.collect("run_limit", retries=1)
+
+    validate(flow)
+    document = compile_workflow(flow)
+    assert document["collect"] == {"run_limit": {"retries": 1}}
+
+
+def test_a_collected_event_compiles_with_its_options() -> None:
+    flow = Workflow("w")
+    work = flow.state("work")
+    flow.transition(START, work)
+    flow.transition(work, END, on=flow.event("done"))
+    flow.event("noted", collect=True, retries=2)
+    flow.event("plain")
+
+    document = compile_workflow(flow)
+
+    assert document["events"]["noted"] == {"collect": True, "retries": 2}
+    assert document["events"]["plain"] == {}
+    assert "collect" not in document

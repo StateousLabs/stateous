@@ -22,6 +22,7 @@ WORKFLOWS = [
     "Timer fires",
     "Holder goes quiet",
     "Holder comes back",
+    "Collect an event",
     "Pause and resume",
     "Cancel",
     "Join of a parallel state",

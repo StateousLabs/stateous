@@ -326,3 +326,38 @@ def test_a_graph_file_with_a_holder_lost_loop_through_same_holder_of_is_refused(
         "state 'review': its holder_lost transitions can loop back through "
         "same_holder_of states: review -> review"
     )
+
+
+@pytest.mark.parametrize(
+    ("where", "value", "reason"),
+    [
+        ("events", {"collect": "yes"}, "event 'done': 'collect' is true or false"),
+        ("events", {"collect": True, "retries": -1}, "event 'done': retries is a whole number"),
+        ("events", {"retries": 1}, "event 'done': retries needs collect"),
+    ],
+)
+def test_a_bad_collected_event_is_refused(
+    sdlc_document: dict[str, Any], where: str, value: dict[str, Any], reason: str
+) -> None:
+    sdlc_document[where]["done"] = value
+
+    with pytest.raises(GraphFileError, match=reason):
+        load_graph(json.dumps(sdlc_document))
+
+
+@pytest.mark.parametrize(
+    ("collect", "reason"),
+    [
+        ({"holder_lost": {}}, "'collect' names 'holder_lost'"),
+        ({"holder_quiet": {"retries": -1}}, "collect 'holder_quiet': retries is a whole number"),
+        ({"holder_quiet": 3}, "collect 'holder_quiet' is not an object"),
+        (["holder_quiet"], "'collect' is not an object"),
+    ],
+)
+def test_a_bad_collect_section_is_refused(
+    sdlc_document: dict[str, Any], collect: Any, reason: str
+) -> None:
+    sdlc_document["collect"] = collect
+
+    with pytest.raises(GraphFileError, match=reason):
+        load_graph(json.dumps(sdlc_document))

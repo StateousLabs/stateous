@@ -451,3 +451,48 @@ def test_on_silence_is_retry_or_wait() -> None:
         DefinitionError, match="state 'c': on_silence must be 'retry' or 'wait', not 'ignore'"
     ):
         flow.state("c", on_silence="ignore")  # type: ignore[arg-type]
+
+
+# ── the collector ─────────────────────────────────────────────────────────
+
+
+def test_an_event_can_be_collected_with_retries() -> None:
+    flow = Workflow("w")
+
+    plain = flow.event("plain")
+    noted = flow.event("noted", collect=True, retries=2)
+    default = flow.event("default", collect=True)
+
+    assert (plain.collect, plain.retries) == (False, 0)
+    assert (noted.collect, noted.retries) == (True, 2)
+    assert (default.collect, default.retries) == (True, 0)
+
+
+def test_retries_of_an_event_need_collect() -> None:
+    with pytest.raises(DefinitionError, match="event 'noted': retries needs collect=True"):
+        Workflow("w").event("noted", retries=1)
+
+
+@pytest.mark.parametrize("retries", [-1, True, 1.5])
+def test_the_retries_of_a_collected_event_are_a_whole_number_of_0_or_more(retries: object) -> None:
+    with pytest.raises(DefinitionError, match="retries"):
+        Workflow("w").event("noted", collect=True, retries=retries)  # type: ignore[arg-type]
+
+
+def test_collect_is_only_for_holder_quiet_holder_back_and_run_limit() -> None:
+    flow = Workflow("w")
+
+    for name in ("holder_quiet", "holder_back", "run_limit"):
+        flow.collect(name, retries=1)
+    assert flow.collected == {"holder_quiet": 1, "holder_back": 1, "run_limit": 1}
+    for name in ("holder_lost", "timeout", "error", "joined", "answer"):
+        with pytest.raises(DefinitionError, match="holder_quiet, holder_back, run_limit"):
+            flow.collect(name)
+
+
+def test_a_stateous_event_has_one_collector() -> None:
+    flow = Workflow("w")
+    flow.collect("holder_quiet")
+
+    with pytest.raises(DefinitionError, match="'holder_quiet' already has a collector"):
+        flow.collect("holder_quiet")

@@ -76,6 +76,10 @@ The data of one event, for example the numbers of tests that passed and failed. 
 
 Who holds a task: the supervisor's name, or what your `holder_of` returns. Only the holder can report on the task. See [Holders](holders.md).
 
+### collector
+
+The part of the workflow that takes an event that the token's state has no transition on. It queues a collector task, which does not move the token. See [The event collector](collector.md).
+
 ### presence
 
 Whether a holder is still there. Its **contact** is the time of its last call. After `quiet_after` with no contact, the token gets `holder_quiet`. When the holder returns, it gets `holder_back`. See [Holders](holders.md#presence-is-the-holder-still-there).

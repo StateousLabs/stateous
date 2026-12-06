@@ -13,7 +13,7 @@ from typing import Any, cast
 
 from stateous.model.durations import duration_problem
 from stateous.model.holder_loops import holder_lost_loops
-from stateous.model.workflow import SILENCES
+from stateous.model.workflow import COLLECTABLE, SILENCES
 
 FORMAT = 1
 """The version of the graph file's own layout, as its `stateous` key."""
@@ -105,6 +105,7 @@ def _refuse_bad_settings(document: dict[str, Any]) -> None:
     workflows = cast("dict[str, Any]", children)
     _refuse_bad_states(document["states"], set(workflows), document["workflow"])
     _refuse_bad_events(document["events"])
+    _refuse_bad_collect(document)
     _refuse_holder_lost_loops(document)
     for name, body in workflows.items():
         found = cast("dict[str, Any]", body) if isinstance(body, dict) else {}
@@ -113,6 +114,7 @@ def _refuse_bad_settings(document: dict[str, Any]) -> None:
                 raise GraphFileError(f"the graph file's workflow {name!r} has no {key!r}")
         _refuse_bad_states(found["states"], set(workflows), name)
         _refuse_bad_events(found["events"])
+        _refuse_bad_collect(found)
         _refuse_holder_lost_loops(found)
 
 
@@ -127,6 +129,39 @@ def _refuse_bad_events(events: Any) -> None:
             raise GraphFileError(
                 f"the graph file's event {name!r}: 'into' is a context field, by name"
             )
+        collect = found.get("collect", False)
+        if type(collect) is not bool:
+            raise GraphFileError(f"the graph file's event {name!r}: 'collect' is true or false")
+        if "retries" in found:
+            if not collect:
+                raise GraphFileError(f"the graph file's event {name!r}: retries needs collect")
+            _refuse_bad_retries(f"event {name!r}", found["retries"])
+
+
+def _refuse_bad_retries(what: str, retries: Any) -> None:
+    if type(retries) is not int or retries < 0:
+        raise GraphFileError(
+            f"the graph file's {what}: retries is a whole number of 0 or more, not {retries!r}"
+        )
+
+
+def _refuse_bad_collect(body: dict[str, Any]) -> None:
+    """A workflow's `collect` section names Stateous events that can be collected, each
+    with an object that may give `retries`."""
+    collect: Any = body.get("collect", {})
+    if not isinstance(collect, dict):
+        raise GraphFileError("the graph file's 'collect' is not an object")
+    for name, spec in cast("dict[str, Any]", collect).items():
+        if name not in COLLECTABLE:
+            allowed = ", ".join(COLLECTABLE)
+            raise GraphFileError(
+                f"the graph file's 'collect' names {name!r}; only {allowed} can be collected"
+            )
+        if not isinstance(spec, dict):
+            raise GraphFileError(f"the graph file's collect {name!r} is not an object")
+        found = cast("dict[str, Any]", spec)
+        if "retries" in found:
+            _refuse_bad_retries(f"collect {name!r}", found["retries"])
 
 
 def _refuse_bad_same_holder_of(

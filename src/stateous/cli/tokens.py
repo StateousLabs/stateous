@@ -274,6 +274,15 @@ def _what(kind: str, data: dict[str, Any]) -> str:
             return f"{get('event')} in {_named(get('state'))}{_payload(data.get('payload'))}"
         case "event_rejected":
             return f"{get('event')} refused: {get('reason')}"
+        case "event_collected":
+            return (
+                f"{get('event')} collected in {_named(get('state'))}{_payload(data.get('payload'))}"
+            )
+        case "collect_failed":
+            return (
+                f"the collector of {get('event')} failed (task {get('task')}); "
+                "the token did not move"
+            )
         case "timer_set":
             return f"timer set: {get('event')} at {_local(get('due_at'), '%Y-%m-%d %H:%M:%S')}"
         case "timer_fired":

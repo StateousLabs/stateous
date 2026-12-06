@@ -30,6 +30,8 @@ The supervisor reports the **outcome** of the task. An outcome is one of three k
 
 A failed attempt is not the end. When the state has retries left, the task is queued again, and the next claim is the next attempt. `retries=` counts failed attempts, not claims. `retries=2` on a state gives three attempts in all. After the last failed attempt, the token gets the event `error`. If no transition takes `error`, the token fails.
 
+A collector task is a task of its own kind. It is claimed as `@event:<name>`, and it reports `done`. See [The event collector](collector.md).
+
 An ended lease also counts as a failed attempt. This occurs when a supervisor stops and sends no more heartbeats. A state with `on_silence="wait"` is the exception: its ended lease is silence, and the task becomes `reserved` for its holder. See [Holders](holders.md#silence-is-not-a-failure).
 
 These are the statuses of a task:
@@ -135,6 +137,7 @@ build-box-2 took task 1 (attempt 2)
 - [The model](model.md): the words [task](model.md#task), [routine](model.md#routine), [lease](../inside/words.md#lease) and [attempt](model.md#attempt).
 - [The two sides](two-sides.md): what crosses the network.
 - [Timers and timeouts](timers.md): a state's `timeout=` covers all attempts.
+- [The event collector](collector.md): tasks for events that move no token.
 - [Context, notes and memory](context-notes-memory.md): every field of `ctx`.
 - [Reliability](reliability.md): leases, the outbox, and what happens when a supervisor stops.
 - [Write a routine](../how-to/write-a-routine.md): mark a routine, return an event, and fail.

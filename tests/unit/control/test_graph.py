@@ -141,3 +141,19 @@ def test_the_defaults_keep_the_order_of_the_context_model() -> None:
     filled = graph.with_defaults({"urgent": True, "repo": "acme/api", "extra": 1})
 
     assert list(filled) == ["repo", "rejected", "urgent", "extra"]
+
+
+def test_the_graph_knows_the_events_it_collects_and_their_retries() -> None:
+    document = sdlc()
+    document["events"]["stuck"] = {"collect": True, "retries": 3}
+    document["events"]["done"] = {"collect": True}
+    document["collect"] = {"holder_quiet": {"retries": 2}, "run_limit": {}}
+    graph = Graph(document)
+
+    assert graph.collects("stuck") and graph.collect_retries("stuck") == 3
+    assert graph.collects("done") and graph.collect_retries("done") == 0
+    assert graph.collects("holder_quiet") and graph.collect_retries("holder_quiet") == 2
+    assert graph.collects("run_limit") and graph.collect_retries("run_limit") == 0
+    assert not graph.collects("passed")
+    assert not graph.collects("holder_back")
+    assert not graph.collects("timeout")

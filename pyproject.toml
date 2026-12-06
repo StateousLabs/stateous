@@ -80,6 +80,7 @@ packages = ["src/stateous"]
 "docs/concepts/two-sides.md" = "stateous/skill/references/concepts/two-sides.md"
 "docs/concepts/tasks-and-routines.md" = "stateous/skill/references/concepts/tasks-and-routines.md"
 "docs/concepts/holders.md" = "stateous/skill/references/concepts/holders.md"
+"docs/concepts/collector.md" = "stateous/skill/references/concepts/collector.md"
 "docs/concepts/guards.md" = "stateous/skill/references/concepts/guards.md"
 "docs/concepts/timers.md" = "stateous/skill/references/concepts/timers.md"
 "docs/concepts/context-notes-memory.md" = "stateous/skill/references/concepts/context-notes-memory.md"

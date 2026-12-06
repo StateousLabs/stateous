@@ -270,10 +270,14 @@ def _holder_rules(flow: Workflow) -> Iterable[str]:
 
 
 def _run_limits(flow: Workflow) -> Iterable[str]:
-    """A state with a `run_limit` needs a transition on `run_limit`. (The collector's
-    half of this check comes with the collector.)"""
+    """A state with a `run_limit` needs a transition on `run_limit`, or the workflow a
+    collector for it."""
     for state in flow.states.values():
-        if state.run_limit is not None and not _takes(flow, state, RUN_LIMIT):
+        if (
+            state.run_limit is not None
+            and RUN_LIMIT not in flow.collected
+            and not _takes(flow, state, RUN_LIMIT)
+        ):
             yield f"state {state.name!r}: handle {RUN_LIMIT!r} with a transition or a collector"
 
 

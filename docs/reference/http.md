@@ -158,7 +158,7 @@ Take a task of the states that the supervisor serves: first one reserved for the
 | Body field | Meaning |
 |---|---|
 | `supervisor` | The supervisor's name: 1 to 256 characters. Required. |
-| `states` | The states that the supervisor serves: at most 1000 names. A state of a child workflow is `<workflow>/<state>`. Required. |
+| `states` | The states that the supervisor serves: at most 1000 names. A state of a child workflow is `<workflow>/<state>`. A collector task is `@event:<name>`, or `<workflow>/@event:<name>`. Required. |
 | `request` | A request id: 1 to 64 letters, digits, `.`, `_` or `-`. Optional. |
 | `wait` | Seconds to wait for a task when none is queued: 0 to 30. Optional; the default is 0. |
 | `labels` | Only a task whose token has each of these labels, for example `{"user": "u42"}`. Optional. |
@@ -180,6 +180,8 @@ If no task is queued, the answer is `204`. Else the answer is the grant:
   "reserved": false
 }
 ```
+
+A collector task has `"kind": "collect"`, the collected `"event"` and its `"payload"`. Its `state` is the claim name `@event:<name>`, and its `memory` is `{}`. A state task has `"kind": "state"`, and the answer leaves `event` and `payload` out. See [The event collector](../concepts/collector.md).
 
 `reserved` is `true` when the task was reserved for the claim's holder before the claim (`same_holder_of`). It is always in the answer. A client that reads a grant without it takes `false`.
 
@@ -204,7 +206,7 @@ The outcome of a task.
 
 | Body field | Meaning |
 |---|---|
-| `kind` | `event`, `waiting` or `failed`. Required. |
+| `kind` | `event`, `waiting`, `failed` or `done`. Required. `done` is for a collector task only: its handler returned. On a collector task, `event` and `waiting` are a failed attempt. `done` on a state task is `invalid_argument`. |
 | `event` | The event's name, when `kind` is `event`. |
 | `payload` | The event's payload, as a JSON object. Optional. |
 | `error` | Why the task failed, when `kind` is `failed`. |

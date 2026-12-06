@@ -78,6 +78,16 @@ def test_a_purged_line_counts_the_children() -> None:
             {"event": "passed", "reason": "not allowed"},
             "passed refused: not allowed",
         ),
+        (
+            "event_collected",
+            {"event": "answer_noted", "payload": {"n": 1}, "state": "coding"},
+            'answer_noted collected in coding: {"n": 1}',
+        ),
+        (
+            "collect_failed",
+            {"task": 9, "event": "answer_noted"},
+            "the collector of answer_noted failed (task 9); the token did not move",
+        ),
         ("timer_fired", {"event": "stuck"}, "timer fired: stuck"),
         ("note", {"task": 4, "text": "tests run"}, "tests run"),
         (

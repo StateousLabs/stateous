@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import psycopg
 import psycopg.sql
@@ -41,7 +41,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from stateous.control.scope import digest_of, public_id
@@ -82,6 +82,10 @@ TOKEN_LOCK = "token:"
 NOTICE_LOCK = "notice:"
 """The start of the advisory-lock key of a family's notices: `notice:<top token id in
 lower case>`."""
+
+EVENT_CLAIM = "@event:"
+"""A collector task is claimed by `@event:<name>` (`<workflow>/@event:<name>` in a child
+workflow), where a state task is claimed by the state's name."""
 
 CANDIDATES = 20
 """How many queued tasks one claim looks at."""
@@ -966,7 +970,11 @@ class Transaction:
         latest one was never claimed."""
         return self._session.scalar(
             select(tables.Task.holder)
-            .where(tables.Task.token == token, tables.Task.state == state)
+            .where(
+                tables.Task.token == token,
+                tables.Task.state == state,
+                tables.Task.kind == "state",
+            )
             .order_by(tables.Task.id.desc())
             .limit(1)
         )
@@ -1142,6 +1150,25 @@ class Transaction:
         self._session.flush()
         return task
 
+    def queue_collect_task(
+        self, token: str, state: str, visit: int, event: str, payload: dict[str, Any] | None
+    ) -> tables.Task:
+        """A queued collector task of `event`, made in the token's `state` and `visit`.
+        Its id is known on return."""
+        task = tables.Task(
+            token=token,
+            state=state,
+            visit=visit,
+            status="queued",
+            queued_at=self.now,
+            kind="collect",
+            event=event,
+            payload=payload,
+        )
+        self._session.add(task)
+        self._session.flush()
+        return task
+
     def task(self, task_id: int) -> tables.Task | None:
         """The task, read again after its token's lock is taken: what was read before
         the lock can have changed while this transaction waited for it."""
@@ -1151,18 +1178,18 @@ class Transaction:
         self.lock_token(task.token)
         return self._session.get(tables.Task, task_id, populate_existing=True)
 
-    def open_tasks(self, token: str) -> list[tables.Task]:
-        """The token's tasks that are queued, reserved, claimed or waiting."""
-        return list(
-            self._session.scalars(
-                select(tables.Task)
-                .where(
-                    tables.Task.token == token,
-                    tables.Task.status.in_(("queued", "reserved", "claimed", "waiting")),
-                )
-                .order_by(tables.Task.id)
-            )
+    def open_tasks(
+        self, token: str, kind: Literal["state", "collect"] | None = None
+    ) -> list[tables.Task]:
+        """The token's tasks that are queued, reserved, claimed or waiting. With `kind`:
+        state tasks or collector tasks only; None: both."""
+        query = select(tables.Task).where(
+            tables.Task.token == token,
+            tables.Task.status.in_(("queued", "reserved", "claimed", "waiting")),
         )
+        if kind is not None:
+            query = query.where(tables.Task.kind == kind)
+        return list(self._session.scalars(query.order_by(tables.Task.id)))
 
     def claim_task(
         self,
@@ -1174,7 +1201,8 @@ class Transaction:
         """Claim a task of one of `states` whose token is active and not busy: first
         one reserved for `holder`, then an open one, the oldest first. `<state>` names a
         state of the main workflow; `<workflow>/<state>` names a state of a child
-        workflow. A task reserved for another holder is never taken. Two supervisors
+        workflow; `@event:<name>` (`<workflow>/@event:<name>`) names a collector task.
+        A task reserved for another holder is never taken. Two supervisors
         never take the same task. The bool: the task was reserved before this claim."""
         candidates = self._session.execute(
             select(tables.Task.id, tables.Task.token)
@@ -1182,8 +1210,14 @@ class Transaction:
             .where(
                 tables.Token.status == "active",  # a paused token's task waits
                 *with_labels(labels),
-                _served(states),
-                _claimable_by(holder),
+                or_(
+                    and_(tables.Task.kind == "state", _served(states), _claimable_by(holder)),
+                    and_(
+                        tables.Task.kind == "collect",
+                        tables.Task.status == "queued",
+                        _served_events(states),
+                    ),
+                ),
             )
             .order_by(case((tables.Task.status == "reserved", 0), else_=1), tables.Task.id)
             .limit(CANDIDATES)
@@ -1432,6 +1466,7 @@ class Transaction:
         rows = self._session.execute(
             select(tables.Task.token, holder).where(
                 tables.Task.token.in_(sorted(tokens)),
+                tables.Task.kind == "state",
                 tables.Task.status.in_(("claimed", "waiting", "reserved")),
                 holder.is_not(None),
             )
@@ -1620,15 +1655,31 @@ def _claimable_by(holder: str) -> ColumnElement[bool]:
     )
 
 
-def _served(states: Collection[str]) -> ColumnElement[bool]:
-    """The tasks of `states`: `<state>` for the main workflow, whose tokens have no
-    workflow; `<workflow>/<state>` for a child workflow."""
+def _by_workflow(
+    states: Collection[str], column: InstrumentedAttribute[Any], *, events: bool
+) -> ColumnElement[bool]:
+    """The tasks whose `column` is one of the names in `states` of the wanted kind: the
+    event claim names `@event:<name>` (`events`), or the state names."""
     by_workflow: dict[str, set[str]] = {}
     for name in states:
         workflow, _, state = name.rpartition("/")
-        by_workflow.setdefault(workflow, set()).add(state)
+        if state.startswith(EVENT_CLAIM) == events:
+            by_workflow.setdefault(workflow, set()).add(state.removeprefix(EVENT_CLAIM))
     found: list[ColumnElement[bool]] = []
     for workflow, names in sorted(by_workflow.items()):
         own = tables.Token.workflow.is_(None) if not workflow else tables.Token.workflow == workflow
-        found.append(and_(own, tables.Task.state.in_(sorted(names))))
+        found.append(and_(own, column.in_(sorted(names))))
     return or_(*found) if found else false()
+
+
+def _served(states: Collection[str]) -> ColumnElement[bool]:
+    """The state tasks of `states`: `<state>` for the main workflow, whose tokens have no
+    workflow; `<workflow>/<state>` for a child workflow. A name `@event:<name>` is not
+    a state."""
+    return _by_workflow(states, tables.Task.state, events=False)
+
+
+def _served_events(states: Collection[str]) -> ColumnElement[bool]:
+    """The collector tasks that `states` name: `@event:<name>` for the main workflow,
+    `<workflow>/@event:<name>` for a child workflow."""
+    return _by_workflow(states, tables.Task.event, events=True)

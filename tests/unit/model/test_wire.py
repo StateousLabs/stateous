@@ -98,7 +98,7 @@ def test_a_minimal_outcome_is_read_with_defaults() -> None:
     ("data", "reason"),
     [
         ([], "an outcome must be a JSON object"),
-        ({"kind": "exploded"}, "'kind' must be 'event', 'waiting' or 'failed'"),
+        ({"kind": "exploded"}, "'kind' must be 'event', 'waiting', 'failed' or 'done'"),
         ({"kind": "event"}, "an 'event' outcome needs 'event' as a string"),
         ({"kind": "failed"}, "a 'failed' outcome needs 'error' as a string"),
         ({"kind": "waiting", "context": [1]}, "'context' must be a JSON object or null"),
@@ -140,3 +140,32 @@ def test_a_malformed_grant_is_refused_with_a_reason(change: dict[str, Any], reas
 
 def test_a_wire_error_is_a_value_error() -> None:
     assert issubclass(WireError, ValueError)
+
+
+def test_a_grant_says_its_kind_event_and_payload_only_when_it_is_a_collector_task() -> None:
+    state = TaskGrant(7, "T-1", "work", 1, 1, {}, {}, entered_by=None)
+    collect = TaskGrant(
+        8, "T-1", "@event:noted", 1, 1, {}, {}, entered_by=None,
+        kind="collect", event="noted", payload={"n": 1},
+    )  # fmt: skip
+
+    assert state.kind == "state"
+    assert (state.event, state.payload) == (None, None)
+    assert "kind" not in state.to_json()
+    assert collect.to_json()["kind"] == "collect"
+    assert collect.to_json()["event"] == "noted"
+    assert collect.to_json()["payload"] == {"n": 1}
+    assert TaskGrant.from_json(trip(collect.to_json())) == collect
+    assert TaskGrant.from_json(trip(state.to_json())) == state
+
+
+def test_a_malformed_grant_kind_is_refused() -> None:
+    with pytest.raises(WireError, match="'kind' must be 'state' or 'collect'"):
+        TaskGrant.from_json({**GRANT.to_json(), "kind": "other"})
+
+
+def test_a_done_outcome_survives_the_trip() -> None:
+    done = Outcome(kind="done", context={"a": 1}, schedules=(Schedule("x", None, "1h"),))
+
+    assert Outcome.from_json(trip(done.to_json())) == done
+    assert Outcome.from_json({"kind": "done"}) == Outcome(kind="done")

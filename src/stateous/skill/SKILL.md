@@ -111,6 +111,7 @@ To run the workflow for real, run `stateous serve` and `stateous supervise`. Rea
 - `references/concepts/two-sides.md`: The two sides.
 - `references/concepts/tasks-and-routines.md`: Tasks and routines.
 - `references/concepts/holders.md`: Holders.
+- `references/concepts/collector.md`: The event collector.
 - `references/concepts/guards.md`: Guards.
 - `references/concepts/timers.md`: Timers and timeouts.
 - `references/concepts/context-notes-memory.md`: Context, notes and memory.

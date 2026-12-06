@@ -71,7 +71,7 @@ from stateous.control.graph import (
 )
 from stateous.control.scope import public_id
 from stateous.control.store import Store, Transaction, tables
-from stateous.control.store.store import has_labels
+from stateous.control.store.store import EVENT_CLAIM, has_labels
 from stateous.control.views import ReleaseAll, TaskRef
 from stateous.model.durations import duration_problem, parse_duration
 from stateous.model.guards import GuardInput, evaluate
@@ -402,6 +402,9 @@ class Engine:
                 token=member.token,
                 reserved_for=reserved_for,
             )
+            for collector in tx.open_tasks(member.token, kind="collect"):
+                if collector.status == "queued":
+                    tx.ready(_collector_name(member, collector), member.labels, token=member.token)
             held.extend((event, member) for event in _held_events(entries))
         for event, member in sorted(held, key=_arrival):
             self._replay(tx, member, event)
@@ -515,6 +518,9 @@ class Engine:
             reason = "the token left the state it came from"
             tx.append(row.token, "event_dropped", event=event, reason=reason)
             return
+        if event in OWN_EVENTS and self._collectable(graph, row, event):
+            self._collect(tx, row, event, payload, key=None)
+            return
         context = {**row.context, **held.context}
         # Each held change was checked when it arrived.
         if held.context and (errors := graph.context_errors(context)):  # pragma: no cover
@@ -594,9 +600,37 @@ class Engine:
             return self._reject(tx, row, event, reason, EventNotAllowed)
         if errors := graph.payload_errors(event, payload):
             raise InvalidPayload(f"{event}: " + "; ".join(errors))
+        if self._collectable(graph, row, event):
+            self._collect(tx, row, event, payload, key=key)  # at a paused token too: not held
+            return Fired(_shown(tx, row))
         if (refusal := self._route(tx, row, event, payload, key=key)) is not None:
             return self._reject(tx, row, event, refusal, EventNotAllowed)
         return Fired(_shown(tx, row))
+
+    def _collectable(self, graph: Graph, row: tables.Token, event: str) -> bool:
+        """Whether the collector takes `event` at the token: the workflow has one for it,
+        and the token's state has no transition on it at all. A state that has a
+        transition on it, with every guard missing, is the graph's: never collected."""
+        return graph.collects(event) and not graph.candidates(row.state, event)
+
+    def _collect(
+        self,
+        tx: Transaction,
+        row: tables.Token,
+        event: str,
+        payload: dict[str, Any] | None,
+        *,
+        key: str | None,
+    ) -> None:
+        """Hand the event to the collector: record it, and queue a collector task of the
+        token's state and visit. Nothing else changes: not the state, its visit, its
+        timers or its task. A paused token's task waits for the resume to be claimed."""
+        tx.append(
+            row.token, "event_collected", key=key, event=event, payload=payload, state=row.state
+        )
+        task = tx.queue_collect_task(row.token, row.state, row.visit, event, payload)
+        if row.status == "active":
+            tx.ready(_collector_name(row, task), row.labels, token=row.token)
 
     # ── routing ─────────────────────────────────────────────────────────
 
@@ -801,7 +835,8 @@ class Engine:
             return None
         task, reserved = claimed
         task.lease_until = tx.now + self.lease
-        self._start_run_limit(tx, task, claimer)
+        if task.kind == "state":
+            self._start_run_limit(tx, task, claimer)
         tx.append(
             task.token, "task_claimed",
             task=task.id, supervisor=supervisor, holder=claimer, attempt=task.attempt,
@@ -998,6 +1033,8 @@ class Engine:
         with self._transaction() as tx:
             who = _holder(holder, supervisor)
             held = self._worked_task(tx, task, who, waiting=False, attempt=attempt)
+            if held.kind == "collect":
+                raise InvalidArgument(f"task {held.id} is a collector task, which has no memory")
             if value is None:
                 if tx.forget(held.token, held.state, key):
                     tx.append(held.token, "memory_deleted", state=held.state, memory_key=key)
@@ -1037,6 +1074,13 @@ class Engine:
     def _report(
         self, tx: Transaction, row: tables.Token, task: tables.Task, outcome: Outcome
     ) -> Fired | Exception:
+        if task.kind == "collect":
+            return self._report_collector(tx, row, task, outcome)
+        if outcome.kind == "done":
+            raise InvalidArgument(
+                "'done' is the report of a collector task; a state task reports an event, "
+                "'waiting' or 'failed'"
+            )
         if outcome.kind == "failed":
             error = outcome.error or "the routine failed, and said no more"
             self._task_failed(tx, row, task, error)
@@ -1087,6 +1131,32 @@ class Engine:
             raise RuntimeError(f"the decision found a transition, but routing refused: {refusal}")
         return Fired(_shown(tx, row))
 
+    def _report_collector(
+        self, tx: Transaction, row: tables.Token, task: tables.Task, outcome: Outcome
+    ) -> Fired:
+        """The report of a collector task. `done`: its context changes and timers apply to
+        the token's current state and visit, at once, paused or not; later reports
+        overwrite the same top-level keys. Any other outcome is a failed attempt."""
+        if outcome.kind != "done":
+            error = (
+                outcome.error or "the collector failed, and said no more"
+                if outcome.kind == "failed"
+                else f"a collector reports 'done' or fails, not {outcome.kind!r}"
+            )
+            self._task_failed(tx, row, task, error)
+            return Fired(_shown(tx, row))
+        graph = self._graph(row)
+        context = {**row.context, **outcome.context}
+        if errors := graph.context_errors(context):
+            raise InvalidContext("the context changes break the schema: " + "; ".join(errors))
+        for schedule in outcome.schedules:
+            if problem := self._schedule_problem(graph, schedule):
+                raise InvalidPayload(problem)
+        self._apply(tx, row, outcome.context, outcome.schedules, context)
+        task.status, task.lease_until = "done", None
+        tx.append(row.token, "task_done", task=task.id)
+        return Fired(_shown(tx, row))
+
     def _apply(
         self,
         tx: Transaction,
@@ -1125,6 +1195,9 @@ class Engine:
         tx.append(row.token, "task_failed", task=task.id, error=error)
         task.lease_until = None
         task.failures += 1
+        if task.kind == "collect":
+            self._collector_failed(tx, row, task)
+            return
         self._cancel_run_limits(tx, row.token)
         if task.failures <= graph.state(task.state).retries:
             task.status, task.claimed_by = "queued", None
@@ -1147,6 +1220,20 @@ class Engine:
         elif (refusal := self._route(tx, row, ERROR, None, key=None)) is not None:
             self._fail(tx, row, f"{task.state!r} failed, and 'error' cannot move it: {refusal}")
 
+    def _collector_failed(self, tx: Transaction, row: tables.Token, task: tables.Task) -> None:
+        """One failed attempt of a collector task: queue it again while the failures stay
+        within the event's retries; then `collect_failed`. The token never gets `error`
+        and never moves, and the state's run limit and timers are left alone."""
+        event = task.event or ""
+        if task.failures <= self._graph(row).collect_retries(event):
+            task.status, task.claimed_by = "queued", None
+            tx.append(row.token, "task_retrying", task=task.id, attempt=task.attempt + 1)
+            if row.status == "active":
+                tx.ready(_collector_name(row, task), row.labels, token=row.token)
+            return
+        task.status = "failed"
+        tx.append(row.token, "collect_failed", task=task.id, event=event)
+
     def _cancel_run_limits(self, tx: Transaction, token: str) -> None:
         """Cancel the token's pending timers of kind `run_limit`. A no-op while none exist."""
         for timer in tx.pending_timers(token):
@@ -1158,6 +1245,21 @@ class Engine:
         before this claim. A child's state is named `<workflow>/<state>`, as the claim
         names it."""
         row = self._existing(tx, task.token)
+        if task.kind == "collect":
+            return TaskGrant(
+                task=task.id,
+                token=public_id(task.token),
+                state=_collector_name(row, task),
+                visit=task.visit,
+                attempt=task.attempt,
+                context=dict(row.context),
+                memory={},
+                entered_by=None,
+                labels=dict(row.labels),
+                kind="collect",
+                event=task.event,
+                payload=task.payload,
+            )
         last = tx.last_accepted(task.token)
         # The routine gets the event's name only: a payload that the token keeps is in
         # the context, by `into=` (R1).
@@ -1203,7 +1305,12 @@ class Engine:
                 if not tx.end_lease(task_id):
                     continue  # a heartbeat renewed it meanwhile
                 row = self._existing(tx, task.token)
-                if self._graph(row).state(task.state).on_silence == "wait" and task.holder:
+                silent = (
+                    task.kind == "state"
+                    and self._graph(row).state(task.state).on_silence == "wait"
+                    and task.holder is not None
+                )
+                if silent:
                     self._silent(tx, row, task)
                     ended += 1
                     continue
@@ -1239,7 +1346,7 @@ class Engine:
                     attempt = (timer.payload or {}).get("attempt")
                     if not any(
                         task.status == "claimed" and task.attempt == attempt
-                        for task in tx.open_tasks(row.token)
+                        for task in tx.open_tasks(row.token, kind="state")
                     ):
                         timer.status = "cancelled"  # that attempt is over
                         continue
@@ -1260,6 +1367,10 @@ class Engine:
                     continue
                 timer.status = "fired"
                 tx.append(row.token, "timer_fired", event=timer.event)
+                if self._collectable(self._graph(row), row, timer.event):
+                    self._collect(tx, row, timer.event, timer.payload, key=None)
+                    fired += 1
+                    continue
                 refusal = self._route(tx, row, timer.event, timer.payload, key=None)
                 if refusal is not None:
                     if timer.kind == "timeout":
@@ -1467,7 +1578,11 @@ class Engine:
                 TaskRef(
                     task=task.id,
                     token=public_id(task.token),
-                    state=_claim_name(self._existing(tx, task.token), task.state),
+                    state=(
+                        _collector_name(self._existing(tx, task.token), task)
+                        if task.kind == "collect"
+                        else _claim_name(self._existing(tx, task.token), task.state)
+                    ),
                     status=cast("Literal['claimed', 'waiting', 'reserved']", task.status),
                     attempt=task.attempt,
                 )
@@ -1485,6 +1600,8 @@ class Engine:
         waited = (now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)) - last_contact
         for task in tasks:
             workflow, _, state = task.state.rpartition("/")
+            if state.startswith(EVENT_CLAIM):
+                continue  # a collector task is never quiet
             graph = self.graphs[workflow] if workflow else self.graph
             if waited >= self._quiet_after_of(graph.state(state).quiet_after):
                 return True
@@ -1496,10 +1613,14 @@ class Engine:
         """One of Stateous's own events (`holder_quiet`, `holder_back`, `holder_lost`,
         `run_limit`), from the clock or a release. A paused token holds it. Else a
         transition takes it; or it is recorded as `event_dropped`, with the reason, and
-        the token stays: it never fails the token, `holder_lost` included. Never
-        collected when the state has a transition on it, and the collector is not
-        there yet for the state that has none."""
+        the token stays: it never fails the token, `holder_lost` included. With no
+        transition on the event at all, and a collector for it, the collector takes it
+        (recorded at once, even at a paused token). A state that has a transition on
+        it, with every guard missing, never collects it."""
         graph = self._graph(row)
+        if self._collectable(graph, row, event):
+            self._collect(tx, row, event, payload, key=None)  # at a paused token too: not held
+            return
         if row.status == "paused":
             self._hold(tx, row, event, payload, key=None, task=None)
             return
@@ -1697,7 +1818,7 @@ class Engine:
         it is cancelled, so the supervisor's heartbeat finds it lost. Each live child
         is cancelled, with `why` as its reason."""
         finished = via is not None and via in self._graph(row).state(row.state).emits
-        for task in tx.open_tasks(row.token):
+        for task in tx.open_tasks(row.token, kind="state"):
             done = finished and task.status in ("claimed", "waiting")
             task.status = "done" if done else "cancelled"
             task.lease_until = None
@@ -1717,8 +1838,12 @@ class Engine:
     ) -> None:
         """The token ends. Its routine memory goes in the same transaction. A child
         that completes or fails tells its parent, whose join may now be met. A child
-        is cancelled only when its parent leaves the state, so that tells no one."""
+        is cancelled only when its parent leaves the state, so that tells no one. Its
+        collector tasks are cancelled: leaving a state keeps them, ending does not."""
         row.status = status
+        for task in tx.open_tasks(row.token, kind="collect"):
+            task.status, task.lease_until = "cancelled", None
+            tx.append(row.token, "task_cancelled", task=task.id)
         tx.append(row.token, status, **data)
         tx.notify(row, status, workflow=self._graph(row).name)
         tx.delete_memory(row.token)
@@ -1892,6 +2017,12 @@ def check_labels(labels: Any) -> dict[str, str]:
 def _claim_name(row: tables.Token, state: str) -> str:
     """`state` as a claim names it: `<workflow>/<state>` for a child token."""
     return state if row.workflow is None else f"{row.workflow}/{state}"
+
+
+def _collector_name(row: tables.Token, task: tables.Task) -> str:
+    """The claim name of a collector task: `@event:<name>`, `<workflow>/@event:<name>` for
+    a child token."""
+    return _claim_name(row, f"{EVENT_CLAIM}{task.event}")
 
 
 def child_id(parent: str, state: str, visit: int, workflow: str) -> str:

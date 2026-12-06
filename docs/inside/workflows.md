@@ -145,8 +145,9 @@ Actor-initiated. A person runs `stateous token fire`, or a program calls `Client
 2. If a ledger entry of the token has this key, answer "duplicate", and change nothing.
 3. Refuse the event when the token ended, when the event is Stateous's own, or when the workflow does not declare it.
 4. Check the payload against the event's model.
-5. If the token is paused, hold the event. Else choose the transition: the guards read the context, the payload and the counts of events.
-6. Move the token: leave the state, then enter the target, or complete the token at `END`.
+5. If the workflow collects the event and the token's state has no transition on it, hand it to [Collect an event](#collect-an-event). A paused token does too.
+6. If the token is paused, hold the event. Else choose the transition: the guards read the context, the payload and the counts of events.
+7. Move the token: leave the state, then enter the target, or complete the token at `END`.
 
 All steps are one transaction. A refusal is recorded, and then the answer is the refusal.
 
@@ -161,6 +162,7 @@ All steps are one transaction. A refusal is recorded, and then the answer is the
 | On | Emitted |
 |---|---|
 | success | Ledger: `event_accepted` (with the key), then `task_done` or `task_cancelled`, then `entered` and `task_queued`, or `completed`. HTTP 200 with the token. |
+| a collected event | Ledger: `event_collected`, and a collector task. HTTP 200 with the token. See [Collect an event](#collect-an-event). |
 | a paused token | Ledger: `event_deferred`. HTTP 200 with the token. |
 | a duplicate key | HTTP 200 with `{"duplicate": true, "token": ...}`. No ledger entry. |
 | an ended token | Ledger: `event_rejected`. HTTP 409, `token_not_active`. |
@@ -188,8 +190,8 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 2. The control plane works out the holder of the call: the supervisor name, or what `holder_of` returns. A bad holder id is refused before anything changes.
 3. Whatever the claim gets, even no task, it makes now the holder's last contact.
 4. If the id repeats the supervisor's last claim, and its holder still holds that attempt, the control plane gives the same task again. It renews the lease.
-5. Else it looks at 20 tasks of these states whose tokens are active. It takes those reserved for the claim's holder first, then the queued ones. Each group is oldest first. A task reserved for another holder is never a candidate. On Postgres, it skips a task whose token is locked by a different request.
-6. It deletes each row of `released_holders` for the holder whose labels are all in the claim's labels. It marks the task `claimed`, and records its holder and the time. A reserved task loses its reservation. It adds 1 to its attempt, and sets a lease of 2 minutes. If the state has a `run_limit`, it sets a timer of kind `run_limit` for this attempt, with `holder` and `attempt`.
+5. Else it looks at 20 tasks of these states whose tokens are active. It takes those reserved for the claim's holder first, then the queued ones, collector tasks included. Each group is oldest first. A task reserved for another holder is never a candidate. On Postgres, it skips a task whose token is locked by a different request.
+6. It deletes each row of `released_holders` for the holder whose labels are all in the claim's labels. It marks the task `claimed`, and records its holder and the time. A reserved task loses its reservation. It adds 1 to its attempt, and sets a lease of 2 minutes. For a state task whose state has a `run_limit`, it sets a timer of kind `run_limit` for this attempt, with `holder` and `attempt`.
 7. It keeps the request id and the task in the table `claims`.
 8. It answers the grant: the task, with the token's context, the routine's memory and `reserved`.
 9. The supervisor runs the routine of the state. After a lost answer, it sends the claim again with the same id.
@@ -214,8 +216,8 @@ Event-initiated and scheduled. The claim loop of a supervisor starts after [Supe
 
 | | Fields |
 |---|---|
-| In | `supervisor`, `states` (a child's state is `<workflow>/<state>`), `request`. |
-| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`), `reserved`. `holders.last_contact`. `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. `timers`: a row of kind `run_limit`, for a state with a run limit. `released_holders`: the rows of the holder for these labels are deleted. |
+| In | `supervisor`, `states` (a child's state is `<workflow>/<state>`, a collector task is `@event:<name>`), `request`. |
+| Out | The grant: `task`, `token`, `state`, `visit`, `attempt`, `context`, `memory`, `entered_by` (`name`), `reserved`, and for a collector task `kind`, `event` and `payload`. `holders.last_contact`. `tasks`: `status`, `attempt`, `claimed_by`, `holder`, `claimed_at`, `lease_until`. `claims`: `supervisor`, `request`, `task_id`, `attempt`. `timers`: a row of kind `run_limit`, for a state with a run limit. `released_holders`: the rows of the holder for these labels are deleted. |
 
 ## Heartbeat
 
@@ -262,10 +264,10 @@ Event-initiated: a routine returned or raised. Also actor-initiated: someone rep
 **Steps**
 
 1. While the routine runs, each note and memory write goes to the outbox, then to the control plane, in order.
-2. The supervisor turns the result into an outcome: an event, `waiting` for `None`, or `failed` for an exception or a bad result.
+2. The supervisor turns the result into an outcome: an event, `waiting` for `None`, or `failed` for an exception or a bad result. A collector handler gives `done`.
 3. It waits until the notes and memory writes are sent. Then it writes the report to the outbox, and sends it with the attempt of its grant.
 4. The control plane checks that the task is still worked on, by the holder of the call, on this attempt. A report, note or memory write that it accepts makes now the holder's last contact.
-5. A report of any kind stops the attempt's run limit. `failed`: it counts a failed attempt. It queues the task again while retries are left. Else the token gets the event `error`, or fails.
+5. A report of a state task, of any kind, stops the attempt's run limit. A collector task reports as in [Collect an event](#collect-an-event). `failed`: it counts a failed attempt. It queues the task again while retries are left. Else the token gets the event `error`, or fails.
 6. `waiting`: it saves the context changes and the timers, and the task waits.
 7. An event: it checks the event and the payload, and chooses the transition with the changed context. A paused token holds the event.
 8. It saves the context changes and the timers, and moves the token as in [Fire an event](#fire-an-event).
@@ -283,6 +285,8 @@ Event-initiated: a routine returned or raised. Also actor-initiated: someone rep
 |---|---|
 | an event | Ledger: `context_changed` (if any), `timer_set` (if any), `event_accepted`, `task_done`, then `entered` and `task_queued`, or `completed`. Log: `task 2 of TICKET-1: reported passed`. |
 | `waiting` | Ledger: `task_waiting`. |
+| `done`, of a collector task | Ledger: `task_done`. See [Collect an event](#collect-an-event). |
+| `done`, of a state task | HTTP 422, `invalid_argument`. Nothing changes. |
 | `failed`, retries left | Ledger: `task_failed` (`error`), `task_retrying` (`attempt`). The task is `queued` again. |
 | `failed`, no retries left | Ledger: `task_failed`, then `event_accepted` for `error`, or `failed` with the reason. |
 | a note | Ledger: `note` (`task`, `text`). HTTP 204. |
@@ -300,7 +304,7 @@ Event-initiated: a routine returned or raised. Also actor-initiated: someone rep
 
 | | Fields |
 |---|---|
-| In | `kind` (`event`, `waiting`, `failed`), `event`, `payload`, `error`, `context` (the routine's writes), `schedules` (`event`, `payload`, `after`), `attempt`, `supervisor` (required, as for a note and a memory write). |
+| In | `kind` (`event`, `waiting`, `failed`, `done`), `event`, `payload`, `error`, `context` (the routine's writes), `schedules` (`event`, `payload`, `after`), `attempt`, `supervisor` (required, as for a note and a memory write). |
 | Out | The token: `context`, `state`, `visit`, `status`. `tasks.status`. New rows of `timers`. The answer: the token. |
 
 ## Lease expiry
@@ -313,7 +317,7 @@ Scheduled. Each tick of the clock of [Serve](#serve), about each second, looks f
 
 1. Find each claimed task with a lease that ended.
 2. For each task, in its own transaction: read it again. Skip it when it is no longer claimed, or when a heartbeat renewed it.
-3. End the lease. If the state has `on_silence="wait"`, go to step 5. Else count a failed attempt with the reason `<supervisor> stopped answering: no heartbeat for 2 minutes`.
+3. End the lease. If the task is a state task and its state has `on_silence="wait"`, go to step 5. A collector task never waits. Else count a failed attempt with the reason `<supervisor> stopped answering: no heartbeat for 2 minutes`.
 4. Continue as a `failed` report: queue the task again while retries are left. Else the token gets `error`, or fails.
 5. Under `wait`: count no failure. Reserve the task for its holder, and cancel the token's run-limit timers. The next claim of that holder is the next attempt.
 
@@ -352,7 +356,7 @@ Scheduled. Each tick of the clock of [Serve](#serve) looks for pending timers th
 2. For each timer, in its own transaction: read it again. Skip it when the token is not active, or when the token left the state and visit of the timer.
 3. For a run limit: skip it, and cancel it, unless the task of the token is still claimed at the attempt that the timer names.
 4. Mark the timer `fired`, and record `timer_fired`.
-5. Route its event as in [Fire an event](#fire-an-event). A run limit and a release go to the own-event step instead. A release reads the task's holder again, and sends `holder_lost`. A transition takes the event; else, or when every guard misses, record `event_dropped` with the reason, and the token stays.
+5. Route its event as in [Fire an event](#fire-an-event). A collected event goes to [Collect an event](#collect-an-event). A run limit and a release go to the own-event step instead. A release reads the task's holder again, and sends `holder_lost`. A transition takes the event; else, or when every guard misses, record `event_dropped` with the reason, and the token stays.
 6. When the event cannot move the token: a timeout fails the token. A routine's timer records the refusal, and the token stays.
 
 **Actors**
@@ -368,7 +372,7 @@ Scheduled. Each tick of the clock of [Serve](#serve) looks for pending timers th
 | success | Ledger: `timer_fired` (`event`), then `event_accepted` and the move. |
 | a timeout that no transition takes | Ledger: `timer_fired`, then `failed` with the reason `'coding' timed out: ...`. |
 | a routine's timer that cannot move the token | Ledger: `timer_fired`, `event_rejected`. |
-| a run limit that no transition takes | Ledger: `timer_fired`, `event_dropped` (`event`, `reason`). The token stays. |
+| a run limit that no transition takes | Ledger: `timer_fired`, then `event_collected` when the workflow has a collector for it, else `event_dropped` (`event`, `reason`). The token stays. |
 | the token left the state | Nothing. A move cancels the timers of the state. |
 
 **Data**
@@ -390,7 +394,7 @@ Scheduled. Each tick of the clock of [Serve](#serve), after [Timer fires](#timer
 2. For each token, in its own transaction: read it again under its lock.
 3. Take the holder's last contact. If `now - last contact` is less than the `quiet_after` of the token's state, or of the plane, skip the token.
 4. Insert a quiet mark for the holder and the token, with `since` set to the last contact.
-5. Fire `holder_quiet` as an own event of Stateous: a transition takes it; else, or when every guard misses, record `event_dropped` with the reason, and the token stays. A paused token is skipped, and checked again after resume.
+5. Fire `holder_quiet` as an own event of Stateous: a transition takes it; with no transition at all and a collector, [Collect an event](#collect-an-event) takes it; else, or when every guard misses, record `event_dropped` with the reason, and the token stays. A paused token is skipped, and checked again after resume.
 
 **Actors**
 
@@ -447,6 +451,47 @@ Event-initiated: a holder made contact after a quiet mark was set. It runs at th
 |---|---|
 | In | `quiet_marks`: `holder`, `token`, `since`. `holders.last_contact`. |
 | Out | `quiet_marks` (the row is deleted). The payload `holder`, `quiet_since`. |
+
+## Collect an event
+
+**Trigger**
+
+Event-initiated: an event reaches a token whose state has no transition on it, and the workflow has a collector for it. A person fires it ([Fire an event](#fire-an-event)), or a routine's timer fires it ([Timer fires](#timer-fires)). The clock fires `holder_quiet`, `holder_back` and `run_limit` ([Holder goes quiet](#holder-goes-quiet), [Holder comes back](#holder-comes-back)). Actor-initiated: a supervisor claims and reports a collector task, with `POST /tasks/claim` and `POST /tasks/{id}/report`.
+
+**Steps**
+
+1. Decide at the caller: the collector takes the event only when the token's state has no transition on it at all. A state with a transition on it, where no guard passes, never collects it.
+2. Record `event_collected` with the key, `event`, `payload` and `state`. Queue a task of kind `collect` with the event, its payload, and the token's state and visit. Nothing else changes: not the state, the visit, the timers or the state task.
+3. Tell the supervisors that `@event:<name>` has a task, when the token is active. A paused token tells them on resume.
+4. A supervisor claims `@event:<name>`, as in [Claim a task](#claim-a-task). The claim starts no run limit.
+5. The handler returns, and the supervisor reports `done` with the context changes and timers. The control plane applies them to the token's current state and visit, also at a paused token, and marks the task `done`.
+6. Any other outcome, or a lease that ended, is a failed attempt. Queue the task again while the failures stay within the event's `retries`. Else record `collect_failed`. The token gets no `error`.
+7. A token that ends cancels its collector tasks. A token that leaves the state keeps them.
+
+**Actors**
+
+- Human: none, or the person whose webhook fired the event.
+- AI: an agent in the handler, when it runs one.
+- System: the control plane, the supervisor, the clock, the database.
+
+**Events**
+
+| On | Emitted |
+|---|---|
+| the event is collected | Ledger: `event_collected` (`event`, `payload`, `state`, and the key). A fired event answers HTTP 200 with the token. |
+| a repeated key | HTTP 200 with `"duplicate": true`. No second task. |
+| a report `done` | Ledger: `context_changed` and `timer_set` (if any), then `task_done`. |
+| a failed attempt, retries left | Ledger: `task_failed`, `task_retrying`. The task is `queued`. |
+| a failed attempt, no retries left | Ledger: `task_failed`, `collect_failed` (`task`, `event`). The token stays. |
+| the token ended | Ledger: `task_cancelled`. |
+| `done` on a state task, or a memory write on a collector task | HTTP 422, `invalid_argument`. Nothing changes. |
+
+**Data**
+
+| | Fields |
+|---|---|
+| In | `event`, `payload`. The graph's `collect` and the event's `collect` and `retries`. |
+| Out | `tasks`: `kind` (`collect`), `event`, `payload`, `state`, `visit`, `status`, `attempt`, `failures`. The grant: `kind`, `event`, `payload`, `state` (`@event:<name>`), `memory` (empty). The outcome `done`: `context`, `schedules`. |
 
 ## Release a holder
 

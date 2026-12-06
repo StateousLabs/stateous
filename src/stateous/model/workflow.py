@@ -91,6 +91,10 @@ class Event:
     """The declaring workflow; None for Stateous's own events."""
     into: str | None = None
     """The context field that keeps the payload when the event is accepted."""
+    collect: bool = False
+    """The collector takes an occurrence that the token's state has no transition on."""
+    retries: int = 0
+    """For a collected event: how many times its collector task is tried again."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -189,6 +193,8 @@ class Workflow:
         """The declared states, by name, in declaration order."""
         self.events: dict[str, Event] = {}
         """The declared events, by name. Stateous's own events are not among them."""
+        self.collected: dict[str, int] = {}
+        """The Stateous events that have a collector, with its retries."""
         self.transitions: list[Transition] = []
         """The declared transitions, in declaration order."""
 
@@ -371,7 +377,13 @@ class Workflow:
         return children
 
     def event(
-        self, name: str, *, payload: type[BaseModel] | None = None, into: str | None = None
+        self,
+        name: str,
+        *,
+        payload: type[BaseModel] | None = None,
+        into: str | None = None,
+        collect: bool = False,
+        retries: int = 0,
     ) -> Event:
         """Add an event to the workflow. An event is an outcome: only an event
         moves a token.
@@ -386,6 +398,12 @@ class Workflow:
             into: The context field that keeps the payload when the event is
                 accepted, so that routines can read it. Its type must take the
                 payload model.
+            collect: True to hand an occurrence that the token's state has no
+                transition on to a collector task, which an `@on_event` handler
+                serves. An event that a transition takes is never collected.
+            retries: With `collect=True`: how many times a failed collector task is
+                tried again. After the last attempt the history says
+                `collect_failed`; the token does not move.
 
         Returns:
             The event, to use in transitions.
@@ -393,7 +411,8 @@ class Workflow:
         Raises:
             DefinitionError: The name is not valid, is used, or is Stateous's own.
                 Or the payload is not a Pydantic model class, or `into` is not a
-                context field that takes the payload.
+                context field that takes the payload. Or `retries` is not a whole
+                number of 0 or more, or is given without `collect=True`.
         """
         if name in _RESERVED:
             raise DefinitionError(
@@ -408,9 +427,38 @@ class Workflow:
             if payload is None:
                 raise DefinitionError(f"event {name!r}: into= needs a payload")
             _check_into(f"event {name!r}", self.context, into, payload)
-        declared = Event(name, payload=payload, workflow=self.name, into=into)
+        if retries and not collect:
+            raise DefinitionError(f"event {name!r}: retries needs collect=True")
+        _check_retries(f"event {name!r}", retries)
+        declared = Event(
+            name, payload=payload, workflow=self.name, into=into, collect=collect, retries=retries
+        )
         self.events[name] = declared
         return declared
+
+    def collect(self, name: str, retries: int = 0) -> None:
+        """Hand one of Stateous's own events to a collector task when the token's state
+        has no transition on it at all. An event that a transition takes, or that a
+        state takes but no guard passes, is never collected.
+
+        Args:
+            name: `holder_quiet`, `holder_back` or `run_limit`. One collector each.
+            retries: How many times a failed collector task is tried again.
+
+        Raises:
+            DefinitionError: `name` is another event, it has a collector already, or
+                `retries` is not a whole number of 0 or more.
+        """
+        if name not in COLLECTABLE:
+            allowed = ", ".join(COLLECTABLE)
+            raise DefinitionError(
+                f"collect {name!r}: only Stateous's events {allowed} have a collector; "
+                "declare any other event with collect=True"
+            )
+        if name in self.collected:
+            raise DefinitionError(f"collect: {name!r} already has a collector")
+        _check_retries(f"collect {name!r}", retries)
+        self.collected[name] = retries
 
     def transition(
         self,
@@ -582,6 +630,11 @@ def _check_into(
     if model not in parts or not all(part in (model, type(None)) for part in parts):
         shown = getattr(annotation, "__name__", None) or repr(annotation).replace("typing.", "")
         raise DefinitionError(f"{what}: field {key!r} is a {shown}, not {model.__name__}")
+
+
+def _check_retries(what: str, retries: int) -> None:
+    if type(retries) is not int or retries < 0:
+        raise DefinitionError(f"{what}: retries is a whole number of 0 or more, not {retries!r}")
 
 
 def _check_name(what: str, name: str) -> None:

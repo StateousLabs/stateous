@@ -19,6 +19,7 @@ flowchart TD
     report["Report an outcome"]
     lease["Lease expiry"]
     timer["Timer fires"]
+    collect["Collect an event"]
     quiet["Holder goes quiet"]
     back["Holder comes back"]
     release["Release a holder"]
@@ -48,8 +49,13 @@ flowchart TD
     report -->|"timer_set"| timer
     fire -->|"entered, task_queued"| claim
     fire -->|"task_cancelled"| beat
+    fire -->|"no transition, a collector: event_collected"| collect
     timer -->|"event_accepted, task_queued"| claim
     timer -->|"run_limit taken: task_cancelled"| beat
+    timer -->|"run_limit or a timer, no transition: event_collected"| collect
+    quiet -->|"no transition, a collector: event_collected"| collect
+    back -->|"no transition, a collector: event_collected"| collect
+    collect -->|"collector task queued"| claim
 
     claim -->|"holders.last_contact"| back
     beat -->|"holders.last_contact"| back
@@ -87,6 +93,7 @@ flowchart TD
 - **The main loop.** A token enters a state, and `task_queued` lets a supervisor claim the task. The routine returns, and its report moves the token to the next state. This queues the next task.
 - **Failures.** A failed report or an ended lease records `task_retrying`, and the task is queued again. With no retries left, the token gets `error`, or it fails.
 - **Presence.** Each claim, heartbeat, report, note and memory write is contact. After a quiet time, the clock fires `holder_quiet` on the token. After the holder's next contact, the clock fires `holder_back`.
+- **The collector.** An event that the state has no transition on, and that the workflow collects, records `event_collected` and queues a collector task. A supervisor claims `@event:<name>`, and reports `done`. The token does not move. After the last failed attempt, `collect_failed` is recorded, and the token does not get `error`.
 - **Release.** A person or a program fires `holder_lost` at a token now, or at a set time, or at every token of a holder. The task is cancelled, and the next heartbeat lists it as lost. A holder that was released gets no reservation until it claims again.
 - **Lost work.** When a token leaves a state, or is cancelled, `task_cancelled` makes the next heartbeat answer the task as lost. The supervisor then cancels its routine.
 - **Parallel states.** Entering a parallel state records `branch_started`, and starts each child token. A child that completes or fails starts the join of its parent.

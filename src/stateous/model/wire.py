@@ -12,8 +12,11 @@ from typing import Any, Literal, Self, cast
 
 from stateous.model.durations import duration_problem
 
-OutcomeKind = Literal["event", "waiting", "failed"]
-_KINDS: tuple[OutcomeKind, ...] = ("event", "waiting", "failed")
+OutcomeKind = Literal["event", "waiting", "failed", "done"]
+"""`done` is for a collector task only: its handler returned."""
+_KINDS: tuple[OutcomeKind, ...] = ("event", "waiting", "failed", "done")
+GrantKind = Literal["state", "collect"]
+_GRANT_KINDS: tuple[GrantKind, ...] = ("state", "collect")
 
 
 class WireError(ValueError):
@@ -56,6 +59,12 @@ class TaskGrant:
     """The token's labels."""
     reserved: bool = False
     """The task was reserved for its holder before this claim (`same_holder_of`)."""
+    kind: GrantKind = "state"
+    """`collect` for a collector task: `state` is then its claim name `@event:<name>`."""
+    event: str | None = None
+    """A collector task: the collected event."""
+    payload: dict[str, Any] | None = None
+    """A collector task: the payload of that event."""
 
     def to_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -72,6 +81,12 @@ class TaskGrant:
             out["entered_by"] = self.entered_by.to_json()
         if self.labels:
             out["labels"] = dict(self.labels)
+        if self.kind != "state":
+            out["kind"] = self.kind
+        if self.event is not None:
+            out["event"] = self.event
+        if self.payload is not None:
+            out["payload"] = self.payload
         return out
 
     @classmethod
@@ -79,6 +94,12 @@ class TaskGrant:
         what = "a task grant"
         body = _object(data, what)
         entered = body.get("entered_by")
+        kind = body.get("kind", "state")
+        if kind not in _GRANT_KINDS:
+            raise WireError(f"a task grant's 'kind' must be 'state' or 'collect', not {kind!r}")
+        event = body.get("event")
+        if event is not None and not isinstance(event, str):
+            raise WireError(f"{what} needs 'event' as a string")
         return cls(
             task=_whole(body, "task", what),
             token=_string(body, "token", what),
@@ -90,6 +111,9 @@ class TaskGrant:
             entered_by=None if entered is None else EventRecord.from_json(entered),
             labels=_labels(body.get("labels")),
             reserved=_flag(body, "reserved", what),
+            kind=kind,
+            event=event,
+            payload=_optional_object(body, "payload", what),
         )
 
 
@@ -125,7 +149,7 @@ class Schedule:
 @dataclass(frozen=True)
 class Outcome:
     """What a supervisor reports for a task: an event, waiting, or a failure, with
-    the routine's context writes and timers."""
+    the routine's context writes and timers. A collector task reports `done`."""
 
     kind: OutcomeKind
     event: str | None = None
@@ -161,7 +185,7 @@ class Outcome:
         kind = body.get("kind")
         if kind not in _KINDS:
             raise WireError(
-                f"an outcome's 'kind' must be 'event', 'waiting' or 'failed', not {kind!r}"
+                f"an outcome's 'kind' must be 'event', 'waiting', 'failed' or 'done', not {kind!r}"
             )
         event = _string(body, "event", "an 'event' outcome") if kind == "event" else None
         error = _string(body, "error", "a 'failed' outcome") if kind == "failed" else None

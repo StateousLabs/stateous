@@ -83,6 +83,7 @@ class Graph:
         self._schemas: dict[str, Any] = document.get("schemas", {})
         self._context: str | None = body.get("context")
         self._events: dict[str, dict[str, Any]] = body["events"]
+        self._collect: dict[str, dict[str, Any]] = body.get("collect", {})
         self._states = {
             name: _state(name, spec)
             for name, spec in cast("dict[str, dict[str, Any]]", body["states"]).items()
@@ -116,6 +117,16 @@ class Graph:
     def declares(self, event: str) -> bool:
         """Whether the workflow declares `event`. Stateous's own events are not declared."""
         return event in self._events
+
+    def collects(self, event: str) -> bool:
+        """Whether the workflow has a collector for `event`: a declared event with
+        `collect`, or one of Stateous's `COLLECTABLE` events that `flow.collect` names."""
+        return event in self._collect or bool(self._events.get(event, {}).get("collect"))
+
+    def collect_retries(self, event: str) -> int:
+        """How many times a failed collector task of `event` is tried again."""
+        found = self._collect.get(event) or self._events.get(event, {})
+        return int(found.get("retries", 0))
 
     def candidates(self, state: str, event: str) -> list[TransitionSpec]:
         """The transitions an event can take from a state, in declaration order."""

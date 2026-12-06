@@ -55,6 +55,8 @@ In `flow.py`, make the workflow with `Workflow(name, context=Model)`. Then add t
 | `flow.state(name, run_limit="60m")` | A state where each attempt may run 60 minutes, counted from its claim. Then the token gets the event `run_limit`, and the state needs a transition on it. A parallel state takes none. See [Timers and timeouts](../concepts/timers.md). |
 | `flow.state(name, parallel=[wf, ...], join="all", inputs=[keys], timeout=None)` | A parallel state. See [Parallel and nested work](../concepts/parallel.md). |
 | `flow.event(name, payload=Model, into=None)` | An event. `payload` is optional. `into="key"` keeps the payload in the context, as `ctx["key"]`. The field must be in the context model. |
+| `flow.event(name, collect=True, retries=0)` | An event that the collector takes when the token's state has no transition on it. A handler serves it, and the token does not move. `retries` needs `collect=True`. See [The event collector](../concepts/collector.md). |
+| `flow.collect(name, retries=0)` | A collector for `holder_quiet`, `holder_back` or `run_limit`, when the state has no transition on it. See [The event collector](../concepts/collector.md). |
 | `flow.transition(source, target, on=event, when=None, otherwise=False)` | Where an event takes a token. |
 
 `retries=2` gives three attempts in all. `timeout=` covers all attempts of a task. See [Timers and timeouts](../concepts/timers.md).
@@ -148,7 +150,7 @@ These are frequent errors, and what to do:
 | `the guards ... can both be true` | Make the guards exclusive, or make one transition `otherwise=True`. |
 | `has guarded transitions and an unguarded one` | Mark the transition without a guard `otherwise=True`. |
 | `a path from START reaches it without passing 'Y' (same_holder_of)` | Make each path into the state pass the state `Y` that `same_holder_of` names. |
-| `handle 'run_limit' with a transition or a collector` | Add a transition on `run_limit` to a state that has `run_limit=`. |
+| `handle 'run_limit' with a transition or a collector` | Add a transition on `run_limit` to a state that has `run_limit=`, or add `flow.collect("run_limit")`. |
 | `add a transition on 'holder_lost'` | Give a state with `same_holder_of` or `on_silence="wait"` a transition on `holder_lost`. |
 | `its holder_lost transitions can loop back through same_holder_of states` | Send `holder_lost` to a state without `same_holder_of`. |
 | `is not a duration` | Write a duration such as `30s`, `10m`, `6h` or `2d`. |
@@ -159,6 +161,7 @@ These are frequent errors, and what to do:
 
 - [The model](../concepts/model.md): the words [workflow](../concepts/model.md#workflow), [state](../concepts/model.md#state), [event](../concepts/model.md#event) and [transition](../concepts/model.md#transition).
 - [Guards](../concepts/guards.md): the guard language, and the overlap check.
+- [The event collector](../concepts/collector.md): `collect=True` and `flow.collect`.
 - [Timers and timeouts](../concepts/timers.md): `timeout=` and the event `timeout`.
 - [Write a routine](write-a-routine.md): the work of each state.
 - [Change a workflow](change-a-workflow.md): a new graph while tokens are live.

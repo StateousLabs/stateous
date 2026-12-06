@@ -52,6 +52,8 @@ def _body(flow: Workflow, names: dict[type[BaseModel], str]) -> dict[str, Any]:
     body["states"] = {state.name: _state(flow, state) for state in flow.states.values()}
     body["events"] = {event.name: _event(event, names) for event in flow.events.values()}
     body["transitions"] = [_transition(edge) for edge in flow.transitions]
+    if flow.collected:
+        body["collect"] = {name: {"retries": n} for name, n in flow.collected.items()}
     return body
 
 
@@ -61,6 +63,10 @@ def _event(event: Event, names: dict[type[BaseModel], str]) -> dict[str, Any]:
         out["payload"] = names[event.payload]
     if event.into is not None:
         out["into"] = event.into
+    if event.collect:
+        out["collect"] = True
+        if event.retries:
+            out["retries"] = event.retries
     return out
 
 
