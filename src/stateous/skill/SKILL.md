@@ -134,6 +134,7 @@ To run the workflow for real, run `stateous serve` and `stateous supervise`. Rea
 - `references/how-to/write-a-transport.md`: Write a transport.
 - `references/how-to/run-replicas.md`: Run replicas.
 - `references/examples/deploys.md`: Example: deploys.
+- `references/examples/render-farm.md`: Example: render-farm.
 - `references/inside/words.md`: The words inside.
 - `references/inside/event-graph.md`: The event graph.
 - `references/inside/workflows.md`: The internal workflows.

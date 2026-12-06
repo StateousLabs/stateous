@@ -116,6 +116,7 @@ nav:
       - Run replicas: how-to/run-replicas.md
   - Examples:
       - Deploys: examples/deploys.md
+      - Render farm: examples/render-farm.md
   - How Stateous works inside:
       - The words inside: inside/words.md
       - The event graph: inside/event-graph.md

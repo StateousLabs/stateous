@@ -6,7 +6,7 @@ import re
 
 from .pages import ROOT, page
 
-EXAMPLE_FILE = re.compile(r"\A# (deploys[\w-]*/\w+\.py)\b")
+EXAMPLE_FILE = re.compile(r"\A# ((?:deploys|render-farm)[\w-]*/\w+\.py)\b")
 PYTHON = re.compile(r"```python\n(.*?)```", re.DOTALL)
 
 
@@ -37,6 +37,43 @@ def test_the_deploys_page_names_what_the_example_shows() -> None:
         "count('failed') < 3",
         "retries=1",
         "ctx.schedule",
+        "stateous serve --app app:plane",
+    ):
+        assert fact in text, fact
+
+
+def test_the_render_farm_page_shows_the_example_files_as_they_are() -> None:
+    shown: set[str] = set()
+    for block in PYTHON.findall(page("examples/render-farm.md")):
+        found = EXAMPLE_FILE.match(block)
+        if found is not None:
+            example = ROOT / "examples" / found.group(1)
+            assert block == example.read_text(encoding="utf-8"), found.group(1)
+            shown.add(found.group(1))
+    assert shown == {
+        "render-farm/schemas.py",
+        "render-farm/flow.py",
+        "render-farm/app.py",
+        "render-farm-supervisor/shard_rendering.py",
+        "render-farm-supervisor/collect_shard_holder_quiet.py",
+    }
+
+
+def test_the_render_farm_page_names_what_the_example_shows() -> None:
+    text = page("examples/render-farm.md")
+    for fact in (
+        "same_holder_of=rendering",
+        'on_silence="wait"',
+        "quiet_after",
+        "release_holder",
+        'collect("holder_quiet")',
+        "OWNERS[target.holder] == caller",
+        'scope=["team"]',
+        'join="all"',
+        "ctx.memory",
+        "Serve(plane, caller=owner_of)",
+        "x-machine-owner",
+        "is not security",
         "stateous serve --app app:plane",
     ):
         assert fact in text, fact

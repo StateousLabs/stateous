@@ -1,0 +1,5 @@
+url: http://127.0.0.1:8080     # the control plane
+tasks: 2                       # routines at once
+name: machine-a                # this machine; its tasks are held under this name
+labels:
+  team: north                  # this machine renders only for this team

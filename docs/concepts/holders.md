@@ -191,3 +191,4 @@ assert plane.get("T-1").holder == "user-u42"
 - [Tenancy](tenancy.md): the caller that `holder_of` gets.
 - [Run supervisors](../how-to/run-supervisors.md): holders of supervisors.
 - [Limits](../reference/limits.md): the size of a holder.
+- [Example: render-farm](../examples/render-farm.md): `same_holder_of`, `on_silence="wait"`, presence and a release with a deadline.

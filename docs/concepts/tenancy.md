@@ -141,3 +141,4 @@ A supervisor of user `u42` then claims with `labels={"user": "u42"}`, and its re
 - [Embed a control plane](../how-to/embed-a-control-plane.md): `ControlPlane` in your service.
 - [The Python API](../reference/python.md): `Forbidden`, `Action` and `Authorize`.
 - [Example: deploys](../examples/deploys.md): at most two deploys at once for an organisation.
+- [Example: render-farm](../examples/render-farm.md): a scope for each team, and an authorizer that reads the target's holder, so only a machine's owner may release it.
