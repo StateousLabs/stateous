@@ -102,6 +102,7 @@ def release(
     unhealthy: int = 0,
 ) -> Token:
     context = {
+        "org": org,
         "service": "api",
         "version": "1.4.0",
         "environment": environment,
@@ -189,9 +190,9 @@ def test_a_release_ships_to_staging_then_production(plane: ControlPlane) -> None
     done = plane.get("REL-1")
     assert done.context["environment"] == "production"
     acquired = [e.data["key"] for e in plane.history("REL-1") if e.kind == "lock_acquired"]
-    assert acquired == ["staging", "production"]
+    assert acquired == ["acme:staging", "acme:production"]
     released = [e.data["key"] for e in plane.history("REL-1") if e.kind == "lock_released"]
-    assert released == ["staging", "production"]
+    assert released == ["acme:staging", "acme:production"]
     notes = [e.data["text"] for e in plane.history("REL-1") if e.kind == "note"]
     assert "deployed api 1.4.0 to staging" in notes
     assert "deployed api 1.4.0 to production" in notes
@@ -201,23 +202,36 @@ def test_one_deploy_per_environment_at_a_time(plane: ControlPlane) -> None:
     at_deploying(plane, "REL-1")
     at_deploying(plane, "REL-2")
 
-    assert plane.lock("environment", "staging").holder_token == "REL-1"
-    assert plane.lock("environment", "staging").queue == ["REL-2"]
+    assert plane.lock("environment", "acme:staging").holder_token == "REL-1"
+    assert plane.lock("environment", "acme:staging").queue == ["REL-2"]
     assert plane.claim("s1", ["deploying"], labels=ACME) is not None
     assert plane.claim("s1", ["deploying"], labels=ACME) is None  # REL-2 waits for the lock
-    assert plane.get("REL-2").locks == [{"name": "environment", "key": "staging", "position": 1}]
+    assert plane.get("REL-2").locks == [
+        {"name": "environment", "key": "acme:staging", "position": 1}
+    ]
 
     plane.fire("REL-1", "deployed")  # REL-1 leaves `deploying`
 
-    assert plane.lock("environment", "staging").holder_token == "REL-2"
-    assert plane.lock("environment", "staging").queue == []
+    assert plane.lock("environment", "acme:staging").holder_token == "REL-2"
+    assert plane.lock("environment", "acme:staging").queue == []
     assert plane.claim("s2", ["deploying"], labels=ACME) is not None  # REL-2's task is queued now
 
 
+def test_the_lock_is_for_an_organisation_and_an_environment(plane: ControlPlane) -> None:
+    at_deploying(plane, "ACME-1")
+    at_deploying(plane, "GLOBEX-1", org="globex")  # the same environment, another organisation
+    at_deploying(plane, "ACME-2")  # the same organisation and environment
+
+    assert plane.lock("environment", "acme:staging").holder_token == "ACME-1"
+    assert plane.lock("environment", "acme:staging").queue == ["ACME-2"]
+    assert plane.lock("environment", "globex:staging").holder_token == "GLOBEX-1"
+    assert plane.lock("environment", "globex:staging").queue == []
+
+
 def test_at_most_two_deploys_per_organisation_at_once(plane: ControlPlane) -> None:
-    for number, environment in enumerate(("dev", "staging", "production"), start=1):
-        at_deploying(plane, f"ACME-{number}", environment=environment)
-    at_deploying(plane, "GLOBEX-1", environment="eu", org="globex")
+    for number in (1, 2, 3):
+        at_deploying(plane, f"ACME-{number}", environment=f"env-{number}")
+    at_deploying(plane, "GLOBEX-1", org="globex")
 
     first = plane.claim("s1", ["deploying"], labels=ACME)
     second = plane.claim("s1", ["deploying"], labels=ACME)
@@ -236,6 +250,8 @@ def test_a_deploy_that_runs_too_long_hits_its_run_limit(plane: ControlPlane, clo
     grant = plane.claim("s1", ["deploying"], labels=ACME)
     assert grant is not None
 
+    # A fake clock with a heartbeat each minute, not a routine that sleeps: the test cannot
+    # wait 10 minutes, and one jump would end the 2-minute lease and retry the task first.
     for _ in range(9):  # the routine runs on, and each minute it heartbeats
         clock.pass_minutes(1)
         assert plane.heartbeat("s1", [grant.task]) == []
@@ -246,7 +262,7 @@ def test_a_deploy_that_runs_too_long_hits_its_run_limit(plane: ControlPlane, clo
 
     assert state_of(plane, "REL-1") == ("fixing", "active")
     assert "run_limit" in [e.data.get("event") for e in plane.history("REL-1")]
-    assert plane.lock("environment", "staging").holder_token is None  # `fixing` holds no lock
+    assert plane.lock("environment", "acme:staging").holder_token is None  # `fixing` holds no lock
     assert plane.heartbeat("s1", [grant.task]) == [grant.task]  # the supervisor stops the routine
 
 
@@ -292,7 +308,7 @@ def test_an_operator_fixes_a_failed_deploy_resets_its_count_and_retries_it(
 
     run_until(plane, lambda: state_of(plane, "REL-1") == ("fixing", "active"))
     assert count(plane, "REL-1", "event_accepted") >= 3
-    assert plane.lock("environment", "staging").holder_token is None
+    assert plane.lock("environment", "acme:staging").holder_token is None
 
     plane.reset_counts("REL-1", ["failed"])  # the fix is made: three more tries
     plane.fire("REL-1", "fixed")

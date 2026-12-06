@@ -3,6 +3,7 @@ from pydantic import BaseModel
 
 
 class Release(BaseModel):
+    org: str  # the organisation; also the label `org` of the token, which capacity reads
     service: str
     version: str
     environment: str = "staging"  # where the release is now: staging, then production

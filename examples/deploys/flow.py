@@ -5,8 +5,8 @@ from schemas import Release
 
 flow = Workflow("deploys", context=Release)
 
-# One deploy for each environment at a time. The key is the environment's name.
-environment = flow.lock("environment", key="{ctx.environment}")
+# One deploy for each environment of an organisation at a time.
+environment = flow.lock("environment", key="{ctx.org}:{ctx.environment}")
 
 building = flow.state("building", timeout="30m", retries=1)
 deploying = flow.state("deploying", retries=1, run_limit="10m", holds=environment)

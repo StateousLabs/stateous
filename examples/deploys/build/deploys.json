@@ -4,7 +4,7 @@
   "context": "Release",
   "locks": {
     "environment": {
-      "key": "{ctx.environment}"
+      "key": "{ctx.org}:{ctx.environment}"
     }
   },
   "states": {
@@ -136,6 +136,9 @@
   "schemas": {
     "Release": {
       "properties": {
+        "org": {
+          "type": "string"
+        },
         "service": {
           "type": "string"
         },
@@ -156,6 +159,7 @@
         }
       },
       "required": [
+        "org",
         "service",
         "version"
       ],

@@ -6,7 +6,7 @@ diagram, is `docs/examples/deploys.md` ("Example: deploys" on the site).
 
 | Feature | Where |
 |---|---|
-| Lock for each environment | `flow.lock("environment", key="{ctx.environment}")`, held by `deploying` |
+| Lock for each environment | `flow.lock("environment", key="{ctx.org}:{ctx.environment}")`, held by `deploying`: one deploy for each organisation and environment |
 | Run limit | `run_limit="10m"` on `deploying` |
 | Hard capacity | `Limit(...)` in `app.py`: at most two deploys at once for an organisation |
 | Reset a count | `stateous token reset-counts` after the fix |
@@ -36,7 +36,7 @@ stateous supervise examples/deploys-supervisor
 Ship a release:
 
 ```bash
-stateous token start REL-1 '{"service": "api", "version": "1.4.0"}' --label org=acme
+stateous token start REL-1 '{"org": "acme", "service": "api", "version": "1.4.0"}' --label org=acme
 stateous token show REL-1
 ```
 
@@ -48,7 +48,7 @@ shows `lock_acquired` and `lock_released` for `staging` and for `production`.
 The first four deploys of this release fail. After three, the token waits in `fixing`:
 
 ```bash
-stateous token start REL-2 '{"service": "api", "version": "1.5.0", "flaky": 4}' --label org=acme
+stateous token start REL-2 '{"org": "acme", "service": "api", "version": "1.5.0", "flaky": 4}' --label org=acme
 ```
 
 The operator fixes the cause, starts the count of `failed` again, and fires `fixed`.

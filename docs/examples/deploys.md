@@ -2,13 +2,13 @@
 
 ## What it shows
 
-This example ships a release to staging, then to production. One deploy runs in each environment at a time. An operator fixes a failed deploy and retries it.
+This example ships a release to staging, then to production. One deploy runs in each environment of an organisation at a time. An operator fixes a failed deploy and retries it.
 
 It uses these features of Stateous:
 
 | Feature | Where | What it does here |
 |---|---|---|
-| [Locks](../concepts/locks.md) | `flow.lock(...)` on `deploying` | One deploy into an environment at a time. The others wait in order. |
+| [Locks](../concepts/locks.md) | `flow.lock(...)` on `deploying` | One deploy into an environment of an organisation at a time. The others wait in order. |
 | [Run limits](../concepts/timers.md#run-limits) | `run_limit="10m"` on `deploying` | A deploy that runs too long goes to an operator. |
 | [Hard capacity](../concepts/tenancy.md#capacity) | `Limit` in `app.py` | At most two deploys at once for an organisation. |
 | [Reset a count](../concepts/guards.md#start-a-count-again) | `reset_counts` | After a fix, a release gets three more tries. |
@@ -36,7 +36,7 @@ flowchart TD
     rolling_back -->|rolled_back| finish
 ```
 
-The state `deploying` holds the lock `environment`. Its key is the name of the environment, so two releases for `staging` never deploy together. The lock is released when the token leaves `deploying`.
+The state `deploying` holds the lock `environment`. Its key is the organisation and the environment, such as `acme:staging`. Two releases of one organisation for `staging` never deploy together. Two organisations do not wait for each other. The lock is released when the token leaves `deploying`.
 
 The state `fixing` has a routine that only waits. The operator fires `fixed` when the cause is gone.
 
@@ -50,6 +50,7 @@ from pydantic import BaseModel
 
 
 class Release(BaseModel):
+    org: str  # the organisation; also the label `org` of the token, which capacity reads
     service: str
     version: str
     environment: str = "staging"  # where the release is now: staging, then production
@@ -67,8 +68,8 @@ from schemas import Release
 
 flow = Workflow("deploys", context=Release)
 
-# One deploy for each environment at a time. The key is the environment's name.
-environment = flow.lock("environment", key="{ctx.environment}")
+# One deploy for each environment of an organisation at a time.
+environment = flow.lock("environment", key="{ctx.org}:{ctx.environment}")
 
 building = flow.state("building", timeout="30m", retries=1)
 deploying = flow.state("deploying", retries=1, run_limit="10m", holds=environment)
@@ -213,10 +214,10 @@ Then start the supervisor from the root of the repository. Its `stateous.yaml` g
 stateous supervise examples/deploys-supervisor
 ```
 
-Ship a release. The label `org` names the organisation:
+Ship a release. The context field `org` and the label `org` name the organisation:
 
 ```bash
-stateous token start REL-1 '{"service": "api", "version": "1.4.0"}' --label org=acme
+stateous token start REL-1 '{"org": "acme", "service": "api", "version": "1.4.0"}' --label org=acme
 stateous token show REL-1
 ```
 
@@ -227,7 +228,7 @@ The release goes to staging, is checked, and goes on to production. `token show`
 Start a release whose first four deploys fail:
 
 ```bash
-stateous token start REL-2 '{"service": "api", "version": "1.5.0", "flaky": 4}' --label org=acme
+stateous token start REL-2 '{"org": "acme", "service": "api", "version": "1.5.0", "flaky": 4}' --label org=acme
 ```
 
 Three deploys fail, and the token waits in `fixing`. The operator fixes the cause. Then the operator starts the count of `failed` again and fires `fixed`:
@@ -245,7 +246,7 @@ The deploy runs again. Without the reset, the next failure would be the fourth, 
 
 - The committed graph file and contract are current.
 - A release ships to staging, then to production.
-- A second release for the same environment waits for the lock.
+- A second release of one organisation for the same environment waits for the lock. Another organisation does not.
 - A third deploy of one organisation waits for capacity. Another organisation is not held back.
 - A deploy that runs 11 minutes gets `run_limit`. The next heartbeat lists its task as lost.
 - An unhealthy release is checked again, then rolled back.

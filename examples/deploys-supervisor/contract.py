@@ -1,5 +1,5 @@
 # GENERATED from the `deploys` workflow — do not edit.
-# sha256:572f5542bd1ef338888e0ed663917a28382b57ef91c490a78214d1901b6036c8
+# sha256:d9485269451b84cd28fb022c61b886f077f795d5088be1539f31de462107e182
 from __future__ import annotations
 
 from pydantic import BaseModel
@@ -7,10 +7,11 @@ from pydantic import BaseModel
 from stateous import Context, Occurrence, StateRef
 
 __workflow__ = "deploys"
-__checksum__ = "sha256:572f5542bd1ef338888e0ed663917a28382b57ef91c490a78214d1901b6036c8"
+__checksum__ = "sha256:d9485269451b84cd28fb022c61b886f077f795d5088be1539f31de462107e182"
 
 
 class Release(BaseModel):
+    org: str
     service: str
     version: str
     environment: str = "staging"
