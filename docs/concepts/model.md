@@ -110,7 +110,7 @@ One try of a task. The first claim is attempt 1. When an attempt fails and the s
 
 ### retries
 
-The number of more attempts that a state gives after a failed attempt: `retries=2` gives three attempts in all. After the last failed attempt, the token gets the event `error`.
+The number of failed attempts that a state may retry, counted by failures and not by claims: `retries=2` gives three attempts in all. After the last failed attempt, the token gets the event `error`.
 
 ### note
 

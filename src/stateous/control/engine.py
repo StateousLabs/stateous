@@ -976,12 +976,14 @@ class Engine:
     def _task_failed(
         self, tx: Transaction, row: tables.Token, task: tables.Task, error: str
     ) -> None:
-        """One failed attempt. Queue the task again while the state's retries allow;
-        then the token gets `error`. With no way to go on `error`, the token fails."""
+        """One failed attempt, counted in `task.failures`. Queue the task again while the
+        failures stay within the state's retries; then the token gets `error`. With no
+        way to go on `error`, the token fails."""
         graph = self._graph(row)
         tx.append(row.token, "task_failed", task=task.id, error=error)
         task.lease_until = None
-        if task.attempt <= graph.state(task.state).retries:
+        task.failures += 1
+        if task.failures <= graph.state(task.state).retries:
             task.status, task.claimed_by = "queued", None
             tx.append(row.token, "task_retrying", task=task.id, attempt=task.attempt + 1)
             tx.ready(_claim_name(row, task.state), row.labels, token=row.token)
@@ -990,6 +992,7 @@ class Engine:
             for timer in tx.pending_timers(row.token):
                 if timer.kind == "timer":
                     timer.status = "cancelled"
+            self._cancel_run_limits(tx, row.token)
             return
         task.status = "failed"
         tx.notify(row, "task_failed", workflow=graph.name, state=task.state)
@@ -1001,6 +1004,12 @@ class Engine:
             self._fail(tx, row, f"{task.state!r} failed, and has no transition on 'error': {error}")
         elif (refusal := self._route(tx, row, ERROR, None, key=None)) is not None:
             self._fail(tx, row, f"{task.state!r} failed, and 'error' cannot move it: {refusal}")
+
+    def _cancel_run_limits(self, tx: Transaction, token: str) -> None:
+        """Cancel the token's pending timers of kind `run_limit`. A no-op while none exist."""
+        for timer in tx.pending_timers(token):
+            if timer.kind == "run_limit":
+                timer.status = "cancelled"
 
     def _grant(self, tx: Transaction, task: tables.Task) -> TaskGrant:
         """The grant of a claimed task. A child's state is named `<workflow>/<state>`,
@@ -1216,7 +1225,7 @@ class Engine:
         payload: dict[str, Any] | None,
         after: timedelta,
         *,
-        kind: Literal["timeout", "timer"],
+        kind: Literal["timeout", "timer", "run_limit", "release"],
     ) -> None:
         """A timer in the token's current state and visit. Leaving the state cancels it."""
         timer = tx.add_timer(

@@ -48,7 +48,7 @@ In `flow.py`, make the workflow with `Workflow(name, context=Model)`. Then add t
 | Call | What it does |
 |---|---|
 | `Workflow(name, context=Model)` | A workflow. `context` is optional. |
-| `flow.state(name, timeout=None, retries=0)` | A state. After `timeout`, the token gets the event `timeout`. A failed task is tried again `retries` times. Then the token gets the event `error`. |
+| `flow.state(name, timeout=None, retries=0)` | A state. After `timeout`, the token gets the event `timeout`. A failed task is tried again `retries` times, counted by failures. Then the token gets the event `error`. |
 | `flow.state(name, parallel=[wf, ...], join="all", inputs=[keys], timeout=None)` | A parallel state. See [Parallel and nested work](../concepts/parallel.md). |
 | `flow.event(name, payload=Model, into=None)` | An event. `payload` is optional. `into="key"` keeps the payload in the context, as `ctx["key"]`. The field must be in the context model. |
 | `flow.transition(source, target, on=event, when=None, otherwise=False)` | Where an event takes a token. |

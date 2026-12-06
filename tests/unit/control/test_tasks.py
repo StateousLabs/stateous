@@ -247,6 +247,38 @@ def test_a_failed_attempt_is_tried_again_while_retries_allow() -> None:
     assert (again.task, again.attempt) == (grant.task, 2)
 
 
+def test_retries_count_failed_attempts_and_not_claims() -> None:
+    engine = new_engine()
+    engine.start("T-1", TICKET)
+    task_id = 0
+    for _ in range(3):  # coding: retries=2, so the third failure ends the retries
+        grant = claimed(engine)
+        task_id = grant.task
+        engine.report(grant.task, failed(), supervisor="box-1")
+
+    assert engine.get("T-1").state == "triage"  # coding --error--> triage
+    with engine.store.transaction(datetime.now(UTC)) as tx:
+        task = tx.task(task_id)
+        assert task is not None
+        assert (task.failures, task.attempt) == (3, 3)
+
+
+def test_an_ended_lease_under_retry_adds_a_failure() -> None:
+    clock = Clock()
+    engine = new_engine(clock=clock)
+    engine.start("T-1", TICKET)
+    grant = claimed(engine)
+
+    clock.advance(minutes=3)
+    engine.tick()
+
+    assert kinds(engine, "T-1")[-2:] == ["task_failed", "task_retrying"]
+    with engine.store.transaction(clock()) as tx:
+        task = tx.task(grant.task)
+        assert task is not None
+        assert task.failures == 1
+
+
 def test_when_the_retries_are_used_up_the_token_gets_error() -> None:
     engine = new_engine()
     engine.start("T-1", TICKET)

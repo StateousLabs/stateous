@@ -28,7 +28,7 @@ The supervisor reports the **outcome** of the task. An outcome is one of three k
 | waiting | The routine returned `None`. | The task waits. Someone outside reports its event later. |
 | failed | The routine raised an exception, or its outcome is not valid. See [Write a routine](../how-to/write-a-routine.md#5-fail-on-purpose). | It counts a failed attempt. |
 
-A failed attempt is not the end. When the state has retries left, the task is queued again, and the next claim is the next attempt. `retries=2` on a state gives three attempts in all. After the last failed attempt, the token gets the event `error`. If no transition takes `error`, the token fails.
+A failed attempt is not the end. When the state has retries left, the task is queued again, and the next claim is the next attempt. `retries=` counts failed attempts, not claims. `retries=2` on a state gives three attempts in all. After the last failed attempt, the token gets the event `error`. If no transition takes `error`, the token fails.
 
 An ended lease also counts as a failed attempt. This occurs when a supervisor stops and sends no more heartbeats.
 

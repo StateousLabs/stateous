@@ -180,8 +180,9 @@ class Workflow:
             timeout: How long a token can stay in the state, for example `"30s"`,
                 `"10m"`, `"6h"` or `"1d"`. Then the token gets the event `timeout`.
                 None: no limit.
-            retries: How many more times a failed task runs. Then the token gets
-                the event `error`. A parallel state has no task, so no retries.
+            retries: How many failed attempts a task may retry; claims are not
+                counted. Then the token gets the event `error`. A parallel state has
+                no task, so no retries.
             parallel: The child workflows of a parallel state. When the join is
                 met, the token gets the event `joined`.
             join: `"all"`: wait until each child ends. `"any"`: continue when the
