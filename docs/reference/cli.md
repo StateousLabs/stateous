@@ -2,7 +2,7 @@
 
 This page lists every `stateous` command, its arguments and its options.
 
-Stateous has seven commands: `compile`, `serve`, `migrate`, `init`, `supervise`, `token` and `install`. `init`, `token` and `install` each have commands of their own.
+Stateous has eight commands: `compile`, `serve`, `migrate`, `init`, `supervise`, `token`, `holder` and `install`. `init`, `token`, `holder` and `install` each have commands of their own.
 
 ## For every command
 
@@ -25,6 +25,10 @@ Stateous has seven commands: `compile`, `serve`, `migrate`, `init`, `supervise`,
 | `stateous token resume ID` | Resume a token. |
 | `stateous token cancel ID` | Cancel a token. |
 | `stateous token purge ID` | Delete a token that ended, and its children, for good. |
+| `stateous holder release --token ID [--at TIME]` | Release the holder of a token's task, now or at a time. |
+| `stateous holder release --holder HOLDER` | Release every task of a holder. |
+| `stateous holder cancel-release ID` | Remove the release that is set for a token. |
+| `stateous holder release-all HOLDER [--label KEY=VALUE ...]` | Release every task of a holder, at the tokens with those labels. |
 | `stateous install skill DIRECTORY` | Write the skill for a coding agent. |
 
 ## Workflows
@@ -333,6 +337,72 @@ stateous token purge TICKET-1
 ```
 
 A live token is refused: cancel it first. A child token is refused: purge its top token. See [Purge](../concepts/pause-resume-cancel.md#purge).
+
+## Holders
+
+Each `holder` command sends one request to the control plane. Each one takes `--url`, the control plane's URL. The default is the environment variable `STATEOUS_URL`, else `http://127.0.0.1:8080`.
+
+A release fires `holder_lost` at a token, and the token's current state must have a transition on it. See [Holders](../concepts/holders.md).
+
+### stateous holder release
+
+```text
+stateous holder release --token ID [--at TIME] [--url URL]
+stateous holder release --holder HOLDER [--url URL]
+```
+
+With `--token`, it releases the holder of the token's task, and prints the token's line. With `--at`, the release is set for that time and the token does not move now. A second `--at` replaces the first. With `--holder`, it releases every task of that holder at once, and prints `released`, `skipped` and `refused`, each with its token ids or `none`.
+
+Give exactly one of `--token` and `--holder`. A `--token` that is not found is an error. It never releases a holder of that name.
+
+| Argument or option | Meaning |
+|---|---|
+| `--token ID` | The token whose holder to release. |
+| `--holder HOLDER` | The holder to release from every task. |
+| `--at TIME` | With `--token` only: when to release, in ISO 8601 with a zone, for example `2026-12-07T09:00:00Z`. The default is now. |
+| `--url URL` | The control plane's URL. |
+
+```bash
+stateous holder release --token TICKET-1
+stateous holder release --token TICKET-1 --at 2026-12-07T09:00:00Z
+stateous holder release --holder laptop-7
+```
+
+### stateous holder cancel-release
+
+```text
+stateous holder cancel-release ID [--url URL]
+```
+
+It removes the release that is set for a token, and prints the token's line. With none set, nothing changes.
+
+| Argument or option | Meaning |
+|---|---|
+| `ID` | The token's id. |
+| `--url URL` | The control plane's URL. |
+
+```bash
+stateous holder cancel-release TICKET-1
+```
+
+### stateous holder release-all
+
+```text
+stateous holder release-all HOLDER [--label KEY=VALUE ...] [--url URL]
+```
+
+It releases every task of a holder, at each active or paused token that has the labels. It prints `released`, `skipped` and `refused`. A skipped token has no transition on `holder_lost`. A refused token is one that the authorizer refused.
+
+| Argument or option | Meaning |
+|---|---|
+| `HOLDER` | The holder's id. |
+| `--label KEY=VALUE` | Only tokens with this label. Give it once for each label. |
+| `--url URL` | The control plane's URL. |
+
+```bash
+stateous holder release-all laptop-7
+stateous holder release-all laptop-7 --label team=a
+```
 
 ## Tooling
 

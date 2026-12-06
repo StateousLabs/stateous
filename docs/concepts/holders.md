@@ -149,7 +149,7 @@ When `holder_lost` moves a token, the task is cancelled. The holder's next heart
 - A reservation for any other holder is not affected.
 - A silent holder keeps its reservation under `on_silence="wait"`, even after a release.
 
-Over HTTP these are `POST /tokens/{id}/release`, `DELETE /tokens/{id}/release` and `POST /holders/{id}/release-all`. The Python client has `release_holder`, `cancel_release` and `release_all`.
+Over HTTP these are `POST /tokens/{id}/release`, `DELETE /tokens/{id}/release` and `POST /holders/{id}/release-all`. The Python client has `release_holder`, `cancel_release` and `release_all`. The CLI has `stateous holder release`, `cancel-release` and `release-all`. See [The commands](../reference/cli.md#holders).
 
 ### Tasks-only routes
 

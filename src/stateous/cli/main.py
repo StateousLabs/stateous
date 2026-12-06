@@ -16,6 +16,7 @@ from typing import Annotated, Any, TextIO, cast
 import typer
 
 from stateous.cli.errors import exit_with
+from stateous.cli.holders import holder_app
 from stateous.cli.tokens import token_app
 
 DEFAULT_DB = "sqlite:///stateous.db"
@@ -304,6 +305,7 @@ def supervise(
 
 
 app.add_typer(token_app, name="token")
+app.add_typer(holder_app, name="holder")
 
 install_app = typer.Typer(help="Add tooling for Stateous to your computer.", no_args_is_help=True)
 

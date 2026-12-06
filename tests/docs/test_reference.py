@@ -73,7 +73,7 @@ def real_codes() -> set[str]:
     return codes
 
 
-def test_there_are_seven_commands() -> None:
+def test_there_are_eight_commands() -> None:
     group = cli()
 
     assert set(group.commands) == {
@@ -83,6 +83,7 @@ def test_there_are_seven_commands() -> None:
         "init",
         "supervise",
         "token",
+        "holder",
         "install",
     }
     token = child(group, "token")
@@ -90,6 +91,9 @@ def test_there_are_seven_commands() -> None:
     assert set(token.commands) == {
         "start", "fire", "show", "pause", "resume", "cancel", "purge",
     }  # fmt: skip
+    holder = child(group, "holder")
+    assert isinstance(holder, TyperGroup)
+    assert set(holder.commands) == {"release", "cancel-release", "release-all"}
     install = child(group, "install")
     assert isinstance(install, TyperGroup)
     assert set(install.commands) == {"skill"}
