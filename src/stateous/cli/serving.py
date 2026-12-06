@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import importlib
+import inspect
 import ipaddress
 import logging
 import re
 import socket
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -188,6 +191,28 @@ def prepare_serve(graph: Path, db: str, listen: str, *, namespace: str | None = 
     except BaseException:
         listener.close()
         raise
+    return _serving(plane, listener, host)
+
+
+def prepare_serve_app(app: str, listen: str) -> Serving:
+    """As `prepare_serve`, for `--app module:function`: `--listen`, the reference, the
+    port, then the call of the function, which returns the `ControlPlane` (it sets the
+    database, the namespace and the options). The module is imported with the working
+    directory first on `sys.path`. Each refusal is a `ServeRefused` with one sentence,
+    and leaves no port and no database open. `serve` closes the plane when it stops."""
+    host, port = host_and_port(listen)
+    module, function = _reference(app)
+    listener = _listen(host, port)
+    try:
+        plane = _call(app, module, function)
+    except BaseException:
+        listener.close()
+        raise
+    return _serving(plane, listener, host)
+
+
+def _serving(plane: ControlPlane, listener: socket.socket, host: str) -> Serving:
+    """The `Serving` of an open plane and a bound listener. A failure closes both."""
     try:
         if (warning := listen_warning(host)) is not None:
             typer.echo(warning, err=True)
@@ -207,6 +232,64 @@ def prepare_serve(graph: Path, db: str, listen: str, *, namespace: str | None = 
         clock=plane.clock,
         waiting=waiting,
     )
+
+
+def _reference(app: str) -> tuple[str, str]:
+    """`module:function` as its two parts, or a `ServeRefused`."""
+    module, colon, function = app.partition(":")
+    usage = f"--app {app!r} is not module:function; write, for example, --app app:plane"
+    if not colon or not module or not function:
+        raise ServeRefused(usage)
+    if not all(part.isidentifier() for part in module.split(".")) or not all(
+        part.isidentifier() for part in function.split(".")
+    ):
+        raise ServeRefused(usage)
+    return module, function
+
+
+def _call(app: str, module: str, function: str) -> ControlPlane:
+    """Import the module, call the function and check that it returns a `ControlPlane`."""
+    cwd = str(Path.cwd())
+    if not sys.path or sys.path[0] != cwd:
+        sys.path.insert(0, cwd)
+    try:
+        imported = importlib.import_module(module)
+    except ModuleNotFoundError as error:
+        if error.name is not None and (module == error.name or module.startswith(error.name + ".")):
+            raise ServeRefused(
+                f"--app {app}: cannot find the module {module!r} in {cwd}; "
+                "cd into its folder or fix the name"
+            ) from None
+        raise ServeRefused(f"--app {app}: importing {module!r} failed: {one_line(error)}") from None
+    except BaseException as error:  # user code: SystemExit too
+        if isinstance(error, KeyboardInterrupt):
+            raise
+        raise ServeRefused(
+            f"--app {app}: importing {module!r} failed: {type(error).__name__}: {one_line(error)}"
+        ) from None
+    target: object = imported
+    for name in function.split("."):
+        try:
+            target = getattr(target, name)
+        except AttributeError:
+            raise ServeRefused(f"--app {app}: the module {module!r} has no {function!r}") from None
+    if not callable(target):
+        raise ServeRefused(f"--app {app}: {function!r} is not a function")
+    try:
+        plane: object = target()
+    except BaseException as error:  # user code: SystemExit too
+        if isinstance(error, KeyboardInterrupt):
+            raise
+        raise ServeRefused(
+            f"--app {app}: {function}() failed: {type(error).__name__}: {one_line(error)}"
+        ) from None
+    if not isinstance(plane, ControlPlane):
+        if inspect.iscoroutine(plane):
+            plane.close()
+        raise ServeRefused(
+            f"--app {app}: {function}() must return a ControlPlane, not {type(plane).__name__}"
+        )
+    return plane
 
 
 class GracefulServer(uvicorn.Server):

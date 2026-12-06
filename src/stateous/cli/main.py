@@ -82,13 +82,32 @@ def _write_graph(target: Path, document: dict[str, Any]) -> None:
 @app.command()
 def serve(
     graph: Annotated[
-        Path,
-        typer.Argument(help="The graph file that `stateous compile` wrote.", show_default=False),
-    ],
-    db: Annotated[str, typer.Option("--db", help="The database URL.")] = DEFAULT_DB,
+        Path | None,
+        typer.Argument(
+            help="The graph file that `stateous compile` wrote. Not with --app.",
+            show_default=False,
+        ),
+    ] = None,
+    db: Annotated[
+        str | None,
+        typer.Option(
+            "--db",
+            help=f"The database URL. Default: {DEFAULT_DB}. Not with --app.",
+            show_default=False,
+        ),
+    ] = None,
     listen: Annotated[
         str, typer.Option("--listen", help="HOST:PORT to listen on.")
     ] = DEFAULT_LISTEN,
+    app_reference: Annotated[
+        str | None,
+        typer.Option(
+            "--app",
+            help="module:function. The function returns the ControlPlane to serve. "
+            "Instead of GRAPH, --db and --namespace.",
+            show_default=False,
+        ),
+    ] = None,
     supervise_folder: Annotated[
         Path | None,
         typer.Option(
@@ -104,7 +123,7 @@ def serve(
     """Run the control plane: the HTTP API and the clock, over one database."""
     from stateous.cli import running
 
-    running.serve(graph, db, listen, supervise_folder, namespace)
+    running.serve(graph, db, listen, supervise_folder, namespace, app_reference)
 
 
 @app.command()

@@ -13,7 +13,7 @@ Stateous has eight commands: `compile`, `serve`, `migrate`, `init`, `supervise`,
 | Command | What it does |
 |---|---|
 | `stateous compile FLOW` | Check a workflow, and write its graph file. |
-| `stateous serve GRAPH` | Run the control plane. |
+| `stateous serve GRAPH` or `stateous serve --app MODULE:FUNCTION` | Run the control plane. |
 | `stateous migrate` | Make or update the tables of a database. |
 | `stateous init workflow NAME` | Write a starter workflow's folder, and compile it. |
 | `stateous init supervisor SOURCE FOLDER` | Write a supervisor's folder. |
@@ -79,25 +79,33 @@ stateous init workflow orders
 
 ```text
 stateous serve GRAPH [--db URL] [--listen HOST:PORT] [--supervise FOLDER] [--namespace NAME]
+stateous serve --app MODULE:FUNCTION [--listen HOST:PORT] [--supervise FOLDER]
 ```
 
 It opens the database, makes or updates its tables, then starts the HTTP API and the clock. It prints `serving on http://127.0.0.1:8080 (Ctrl-C stops)` to stderr.
 
 | Argument or option | Meaning |
 |---|---|
-| `GRAPH` | The graph file that `stateous compile` wrote. |
-| `--db URL` | The database. The default is `sqlite:///stateous.db`, in the current folder. For Postgres, give a `postgresql://` URL. |
+| `GRAPH` | The graph file that `stateous compile` wrote. Not with `--app`. |
+| `--db URL` | The database. The default is `sqlite:///stateous.db`, in the current folder. For Postgres, give a `postgresql://` URL. Not with `--app`. |
 | `--listen HOST:PORT` | The address to listen on. The default is `127.0.0.1:8080`. |
 | `--supervise FOLDER` | Also run the supervisor of this folder, in the same process. Use it for development. |
-| `--namespace NAME` | Postgres only: the schema that holds the tables. The default is `stateous`. Each workflow in one database has its own namespace. |
+| `--namespace NAME` | Postgres only: the schema that holds the tables. The default is `stateous`. Each workflow in one database has its own namespace. Not with `--app`. |
+| `--app MODULE:FUNCTION` | Serve the control plane that your function returns, instead of `GRAPH`. See below. |
 
 An address that other computers can reach gives a warning, because the API has no authentication.
+
+With `--app`, your function builds the control plane. It sets the database, the namespace, the graph and the options: `authorize`, `holder_of`, `capacity` and `quiet_after`. `serve` calls `function()` with no arguments. It must return a `ControlPlane`. `--app` cannot be used with `GRAPH`, `--db` or `--namespace`. `--listen` and `--supervise` work as before. `serve` closes the control plane when it stops.
+
+The module is imported with the current folder first on `sys.path`. So `cd` into its folder and write `--app app:plane`. A module that imports other modules of the folder needs no more setup.
 
 `serve` does not start in these cases. It prints one sentence that tells why.
 
 - Another control plane serves the same database, in the same namespace.
 - The graph has a different structure, and the database has active or paused tokens of the old structure.
 - The graph file, the database URL or the address is not correct, or the port is in use.
+- With `--app`: the reference is not `module:function`, or the module or the function is missing.
+- With `--app`: the import or the function raises an error, or the function does not return a `ControlPlane`.
 
 If another control plane takes the database later, `serve` stops with the exit code 1. Ctrl-C stops it, and it prints `stopped`.
 
@@ -105,6 +113,7 @@ If another control plane takes the database later, `serve` stops with the exit c
 stateous serve sdlc/build/sdlc.json
 stateous serve sdlc/build/sdlc.json --db postgresql://stateous:secret@db.internal:5432/stateous --listen 0.0.0.0:8080
 stateous serve orders/build/orders.json --supervise orders-supervisor
+cd orders && stateous serve --app app:plane
 ```
 
 See [Use Postgres](../how-to/use-postgres.md) for `--db`, and [Change a workflow](../how-to/change-a-workflow.md) for a new structure.

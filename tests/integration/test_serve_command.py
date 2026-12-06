@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx2
+import pytest
 from sqlalchemy import create_engine, update
 from typer.testing import CliRunner
 
@@ -18,6 +19,9 @@ from stateous import Client
 from stateous.cli.main import app
 from stateous.cli.serving import prepare_serve
 from stateous.control.store import tables
+
+from .supervising import compile_flow, wait_for
+from .test_supervise_process import FLOW, interrupt, released_folder, started, text_of
 
 runner = CliRunner()
 
@@ -174,3 +178,177 @@ def test_serve_stops_with_exit_1_when_another_control_plane_takes_the_database(
     assert "another control plane took this database" in err
     assert err.strip().splitlines()[-1].startswith("error: ")
     assert "Traceback" not in err
+
+
+APP = """
+import json
+
+from stateous import ControlPlane, Limit
+
+DOCUMENT = json.loads({document!r})
+
+
+def authorize(caller, action, labels, target):
+    return action != "release"
+
+
+def capacity(caller, labels):
+    return [Limit("all", 1)]
+
+
+def plane():
+    return ControlPlane(
+        DOCUMENT,
+        database={database!r},
+        migrate=True,
+        authorize=authorize,
+        capacity=capacity,
+    )
+"""
+
+WORK: dict[str, Any] = {
+    "stateous": 1,
+    "workflow": "w",
+    "states": {"work": {"emits": ["done"]}},
+    "events": {"done": {}},
+    "transitions": [
+        {"from": "__start__", "to": "work"},
+        {"from": "work", "to": "__end__", "on": "done"},
+    ],
+    "schemas": {},
+}
+
+
+def write_app(tmp_path: Path, document: dict[str, Any] = WORK) -> None:
+    source = APP.format(document=json.dumps(document), database=database(tmp_path))
+    (tmp_path / "app.py").write_text(source, encoding="utf-8")
+
+
+def start_app(tmp_path: Path, port: int, *extra: str) -> subprocess.Popen[str]:
+    """`stateous serve --app app:plane` with `tmp_path` as the working directory."""
+    command = [
+        sys.executable, "-m", "stateous", "serve", "--app", "app:plane",
+        "--listen", f"127.0.0.1:{port}", *extra,
+    ]  # fmt: skip
+    return subprocess.Popen(
+        command,
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def test_serve_app_serves_a_plane_with_a_four_parameter_authorizer_and_a_capacity(
+    tmp_path: Path,
+) -> None:
+    write_app(tmp_path)
+    port = free()
+    url = f"http://127.0.0.1:{port}"
+    process = start_app(tmp_path, port)
+    try:
+        wait_for_health(url, process)
+        with httpx2.Client(base_url=url, timeout=5) as http:
+            for token in ("T-1", "T-2"):
+                assert http.post("/tokens", json={"token": token, "context": {}}).status_code == 201
+            claim = {"supervisor": "m1", "states": ["work"]}
+            assert http.post("/tasks/claim", json=claim).status_code == 200
+            assert http.post("/tasks/claim", json=claim).status_code == 204  # beyond the limit
+            assert http.post("/tokens/T-1/release", json={}).status_code == 403
+        process.send_signal(STOP)
+        _, err = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+
+    assert process.returncode == 0, err
+    assert f"serving on {url}" in err
+    assert "stopped" in err
+    assert "Traceback" not in err
+
+
+def test_serve_app_closes_the_plane_when_it_stops(tmp_path: Path) -> None:
+    write_app(tmp_path)
+    first = free()
+    process = start_app(tmp_path, first)
+    try:
+        wait_for_health(f"http://127.0.0.1:{first}", process)
+        process.send_signal(STOP)
+        process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+
+    port = free()
+    again = start_app(tmp_path, port)  # the hold on the database was given up
+    try:
+        wait_for_health(f"http://127.0.0.1:{port}", again)
+    finally:
+        again.kill()
+        again.communicate()
+
+
+def test_serve_app_with_db_or_namespace_or_a_graph_file_is_refused(
+    tmp_path: Path, sdlc: dict[str, Any]
+) -> None:
+    graph = write(tmp_path / "sdlc.json", sdlc)
+    for extra in (
+        ["--db", database(tmp_path)],
+        ["--namespace", "other"],
+        [str(graph)],
+    ):
+        result = runner.invoke(app, ["serve", "--app", "app:plane", *extra])
+
+        assert result.exit_code == 1, extra
+        assert "--app cannot be combined with" in result.output
+        assert "Traceback" not in result.output
+        assert len(result.output.strip().splitlines()) == 1
+    assert not (tmp_path / "stateous.db").exists()
+
+
+def test_serve_without_a_graph_file_or_app_is_refused() -> None:
+    result = runner.invoke(app, ["serve"])
+
+    assert result.exit_code == 1
+    assert "give a GRAPH file or --app module:function" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_serve_app_that_does_not_return_a_controlplane_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "wrongreturn.py").write_text("def plane():\n    return 42\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    result = runner.invoke(app, ["serve", "--app", "wrongreturn:plane", "--listen", "127.0.0.1:0"])
+
+    assert result.exit_code == 1
+    assert "plane() must return a ControlPlane, not int" in result.output
+    assert "Traceback" not in result.output
+    assert len(result.output.strip().splitlines()) == 1
+
+
+def test_serve_app_with_supervise_runs_the_folder(tmp_path: Path) -> None:
+    graph = compile_flow(tmp_path, FLOW)
+    folder = released_folder(tmp_path, graph)
+    document = json.loads(graph.read_text(encoding="utf-8"))
+    write_app(tmp_path, document)
+    port = free()
+    url = f"http://127.0.0.1:{port}"
+    log = tmp_path / "serve.log"
+    command = [
+        "serve", "--app", "app:plane", "--listen", f"127.0.0.1:{port}", "--supervise", str(folder),
+    ]  # fmt: skip
+
+    with started(command, log, cwd=tmp_path) as process:
+        wait_for(lambda: log.exists() and f"serving on {url}" in text_of(log))
+        with Client(url) as client:
+            client.start("T-1")
+            wait_for(lambda: client.get("T-1")["status"] == "completed")
+        interrupt(process)
+        assert process.wait(timeout=30) == 0, text_of(log)
+
+    assert "Traceback" not in text_of(log)
