@@ -463,12 +463,15 @@ class ControlPlane:
         """Fire `holder_lost` with `reason: "revoked"` at each active or paused token
         in the call's scope, with each of `labels`, whose task `holder` has. Remember the
         release: until the holder claims again in that scope, a reservation for it on
-        such a token is refused. The authorizer checks `release` once for each token;
-        a refused token is listed in `refused` and left as it is."""
+        such a token is refused. The authorizer checks `release` first, once, with the
+        labels and `Target(holder=holder)`, before anything is written: refused,
+        `Forbidden`. Then it checks `release` for each token; a refused token is listed
+        in `refused` and left as it is."""
         check_release_holder(holder)
         wanted = self._with_scope(labels, self._scope(scope, caller))
         if wanted is None:  # the labels name another scope: no token can match
             return ReleaseAll()
+        self._allow(caller, "release", wanted, Target(holder=holder))
 
         def allow(
             token_labels: dict[str, str], token_id: str, state: str | None, held_by: str | None

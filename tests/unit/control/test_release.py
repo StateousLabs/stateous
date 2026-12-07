@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from stateous import ControlPlane, ReleaseAll
+from stateous.control.access import Target
 from stateous.control.engine import Engine
 from stateous.control.errors import (
     Forbidden,
@@ -276,6 +277,57 @@ def test_release_all_lists_tokens_the_authorizer_refuses_in_refused() -> None:
         assert lost_of(plane, "T-2") == []
 
 
+def refuse_release_all(
+    caller: object, action: str, labels: Mapping[str, str], target: Target
+) -> bool:
+    """Refuse `release` for the holder as a whole, the one check that comes first."""
+    return not (action == "release" and target.token is None and caller == "mallory")
+
+
+def released_rows(plane: ControlPlane) -> int:
+    """How many `release_all` rows are stored, for any holder."""
+    with plane._engine.store.transaction(Clock()()) as tx:  # pyright: ignore[reportPrivateUsage]
+        return len(tx._released_rows("h1")) + len(tx._released_rows("nobody"))  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_refused_release_all_with_no_matching_token_writes_no_released_row() -> None:
+    with plane_of(Clock(), refuse_release_all) as plane:
+        with pytest.raises(Forbidden):
+            plane.release_all("nobody", caller="mallory")
+
+        assert released_rows(plane) == 0
+
+
+def test_a_refused_release_all_with_matching_tokens_writes_no_row_and_moves_no_token() -> None:
+    with plane_of(Clock(), refuse_release_all) as plane:
+        start_claimed(plane, "T-1", "h1", team="a")
+
+        with pytest.raises(Forbidden):
+            plane.release_all("h1", labels={"team": "a"}, caller="mallory")
+
+        assert released_rows(plane) == 0
+        assert (plane.get("T-1").visit, plane.get("T-1").holder) == (1, "h1")
+        assert lost_of(plane, "T-1") == []
+
+
+def test_an_allowed_release_all_asks_once_first_with_the_holder_target() -> None:
+    seen: list[tuple[str, Target]] = []
+
+    def authorize(caller: object, action: str, labels: Mapping[str, str], target: Target) -> bool:
+        seen.append((action, target))
+        return True
+
+    with plane_of(Clock(), authorize) as plane:
+        start_claimed(plane, "T-1", "h1")
+        seen.clear()
+
+        result = plane.release_all("h1", caller="alice")
+
+        assert result.released == ("T-1",)
+        assert seen[0] == ("release", Target(holder="h1"))
+        assert released_rows(plane) == 1
+
+
 def lost_of(plane: ControlPlane, token: str) -> list[Any]:
     return [
         e.data["payload"]
@@ -335,8 +387,9 @@ def test_the_authorizer_decides_release_with_the_tokens_labels() -> None:
 def test_entering_a_same_holder_of_state_for_a_released_holder_fires_holder_lost_at_once() -> None:
     allow = {"release": False}
 
-    def authorize(caller: object, action: str, labels: Mapping[str, str]) -> bool:
-        return allow["release"] if action == "release" else True
+    def authorize(caller: object, action: str, labels: Mapping[str, str], target: Target) -> bool:
+        """The check of the holder as a whole passes; the check of each token follows `allow`."""
+        return allow["release"] if action == "release" and target.token else True
 
     with plane_of(Clock(), authorize) as plane:
         grant = start_claimed(plane, "T-1", "h1")
@@ -399,8 +452,9 @@ def test_a_silent_released_holder_keeps_its_reservation_at_silence() -> None:
     clock = Clock()
     allow = {"release": False}
 
-    def authorize(caller: object, action: str, labels: Mapping[str, str]) -> bool:
-        return allow["release"] if action == "release" else True
+    def authorize(caller: object, action: str, labels: Mapping[str, str], target: Target) -> bool:
+        """The check of the holder as a whole passes; the check of each token follows `allow`."""
+        return allow["release"] if action == "release" and target.token else True
 
     with plane_of(clock, authorize, on_silence="wait") as plane:
         start_claimed(plane, "T-1", "h1")

@@ -161,7 +161,9 @@ def scope_of(caller: object) -> Mapping[str, str] | AllScopes | None:
 
 
 def authorize(caller: object, action: Action, labels: Mapping[str, str], target: Target) -> bool:
-    """Only the owner of a machine may release its claim. Everything else is allowed."""
+    """Only the owner of a machine may release its claim, one token's or all of them
+    (release-all asks once, first, with `target.holder` set and `target.token` None).
+    Everything else is allowed."""
     if action == "release":
         return target.holder in OWNERS and OWNERS[target.holder] == caller
     return True

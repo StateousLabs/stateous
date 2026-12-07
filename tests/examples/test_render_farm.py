@@ -509,6 +509,21 @@ def test_over_http_only_the_owner_may_release_a_machines_claim(tmp_path: Path) -
     assert owner.status_code == 200
 
 
+def test_over_http_only_the_owner_may_release_all_of_a_machines_claims(tmp_path: Path) -> None:
+    claim = {"supervisor": "machine-a", "states": [RENDERING], "labels": NORTH}
+    with served(tmp_path) as url, httpx2.Client(base_url=url, timeout=5) as http:
+        assert http.post("/tokens", json=JOB, headers=ALICE).status_code == 201
+        assert http.post("/tasks/claim", json=claim, headers=ALICE).status_code == 200
+        path = "/holders/machine-a/release-all"
+        teammate = http.post(path, json={}, headers={"x-machine-owner": "bob"})
+        owner = http.post(path, json={}, headers=ALICE)
+
+    assert teammate.status_code == 403
+    assert teammate.json()["code"] == "forbidden"
+    assert owner.status_code == 200
+    assert owner.json()["refused"] == []
+
+
 def test_over_http_a_request_with_no_owner_or_an_unknown_owner_is_refused(tmp_path: Path) -> None:
     claim = {"supervisor": "machine-a", "states": [RENDERING], "labels": NORTH}
     with served(tmp_path) as url, httpx2.Client(base_url=url, timeout=5) as http:

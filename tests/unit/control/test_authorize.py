@@ -466,7 +466,8 @@ def test_a_release_is_refused_for_a_caller_whose_device_is_not_the_holder(tmp_pa
 
     with pytest.raises(Forbidden):
         plane.release_holder("T-1", caller="phone")
-    assert plane.release_all("laptop", caller="phone").refused == ("T-1",)
+    with pytest.raises(Forbidden):  # the one check, first: nothing is written
+        plane.release_all("laptop", caller="phone")
     plane.release_holder("T-1", caller="laptop")
 
     assert plane.get("T-1").state == "work"
