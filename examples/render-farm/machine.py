@@ -51,9 +51,13 @@ async def run(machine: str, url: str) -> int:
             os._exit(130)  # stop now: the render keeps the frames that its memory holds
         stop.set()  # the first signal: take no new task, and wait for the render
 
+    # signal.signal, not loop.add_signal_handler: the second does not exist on Windows
     loop = asyncio.get_running_loop()
-    for number in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(number, on_signal)
+    numbers = [signal.SIGINT, signal.SIGTERM]
+    if sys.platform == "win32":
+        numbers.append(signal.SIGBREAK)  # Ctrl-Break
+    for number in numbers:
+        signal.signal(number, lambda _number, _frame: loop.call_soon_threadsafe(on_signal))
     return await supervise(folder, transport, stop=stop)
 
 

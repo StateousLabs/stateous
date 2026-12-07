@@ -184,7 +184,7 @@ def test_init_supervisor_writes_a_stub_per_collected_event(tmp_path: Path) -> No
     stub = (folder / "collect_answer_noted.py").read_text(encoding="utf-8")
     assert "@on_event(events.answer_noted)" in stub
     assert "def answer_noted(ctx: TicketContext, payload: Answer) -> None:" in stub
-    assert "wrote    ticket-supervisor/collect_answer_noted.py" in result.output
+    assert f"wrote    {Path('ticket-supervisor') / 'collect_answer_noted.py'}" in result.output
     assert pyright_errors(folder) == []
 
 
