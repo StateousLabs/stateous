@@ -54,8 +54,9 @@ def test_the_render_farm_page_shows_the_example_files_as_they_are() -> None:
         "render-farm/schemas.py",
         "render-farm/flow.py",
         "render-farm/app.py",
-        "render-farm-supervisor/shard_rendering.py",
-        "render-farm-supervisor/collect_shard_holder_quiet.py",
+        "render-farm-supervisor/work.py",
+        "render-farm-supervisor/shard_1_rendering.py",
+        "render-farm-supervisor/collect_shard_1_holder_quiet.py",
     }
 
 
@@ -67,13 +68,17 @@ def test_the_render_farm_page_names_what_the_example_shows() -> None:
         "quiet_after",
         "release_holder",
         'collect("holder_quiet")',
+        'collect("holder_back")',
         "OWNERS[target.holder] == caller",
         'scope=["team"]',
         'join="all"',
         "ctx.memory",
-        "Serve(plane, caller=owner_of)",
+        "Serve(build(...), caller=owner_of)",
         "x-machine-owner",
         "is not security",
+        "two shards",
+        "machine.py",
+        "403",
         "stateous serve --app app:plane",
     ):
         assert fact in text, fact

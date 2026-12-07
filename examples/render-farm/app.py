@@ -5,7 +5,7 @@ from pathlib import Path
 
 from starlette.requests import Request
 
-from stateous import ALL_SCOPES, ControlPlane, Serve, Target
+from stateous import ALL_SCOPES, ControlPlane, Forbidden, Serve, Target
 from stateous.control.access import Action
 from stateous.control.scope import AllScopes
 
@@ -16,12 +16,22 @@ OWNERS = {"machine-a": "alice", "machine-b": "bob", "machine-c": "carol"}
 TEAMS = {"alice": "north", "bob": "north", "carol": "south"}
 
 
+NO_OWNER = ""
+"""The caller of an HTTP request that has no owner header. It is no one."""
+
+
 def scope_of(caller: object) -> Mapping[str, str] | AllScopes | None:
     """A job belongs to a team, and so does the person who calls. A call with no caller
-    is the service itself, for example a supervisor or the CLI, and sees all teams."""
+    (None) is the service itself, in process: it sees all teams. An HTTP request never
+    is: it has the owner of the header, or `NO_OWNER`. No owner, and an owner that is not
+    known, are `Forbidden`: nothing is shown to them and nothing changes."""
     if caller is None:
         return ALL_SCOPES
-    return {"team": TEAMS[str(caller)]} if str(caller) in TEAMS else None
+    if caller == NO_OWNER:
+        raise Forbidden("send the header x-machine-owner with the name of an owner")
+    if str(caller) not in TEAMS:
+        raise Forbidden(f"{caller} is not a known owner")
+    return {"team": TEAMS[str(caller)]}
 
 
 def authorize(caller: object, action: Action, labels: Mapping[str, str], target: Target) -> bool:
@@ -32,10 +42,10 @@ def authorize(caller: object, action: Action, labels: Mapping[str, str], target:
 
 
 def owner_of(request: Request) -> object:
-    """The caller of an HTTP request: the owner that the header `x-machine-owner` names.
-    This is not security. A real deployment puts a gateway in front that authenticates
-    the person, and sets or removes this header itself."""
-    return request.headers.get("x-machine-owner")
+    """The caller of an HTTP request: the owner that the header `x-machine-owner` names,
+    or `NO_OWNER`, never None. This is not security. A real deployment puts a gateway in
+    front that authenticates the person, and sets or removes this header itself."""
+    return request.headers.get("x-machine-owner", NO_OWNER)
 
 
 def build(database: str, **options: object) -> ControlPlane:

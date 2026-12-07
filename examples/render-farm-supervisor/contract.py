@@ -1,5 +1,5 @@
 # GENERATED from the `render-farm` workflow — do not edit.
-# sha256:d1a6a3575d6510901b36f3167a1913dfc1e0c7096d79371b4a2d93a41a258a22
+# sha256:79c66945726ee0d25edb5fc65d1954ce0dc27a66c09fbad16af51a89279ed847
 from __future__ import annotations
 
 from typing import Literal
@@ -9,8 +9,15 @@ from pydantic import BaseModel
 from stateous import Context, Occurrence, StateRef
 
 __workflow__ = "render-farm"
-__checksum__ = "sha256:d1a6a3575d6510901b36f3167a1913dfc1e0c7096d79371b4a2d93a41a258a22"
-__collected__ = ("shard/@event:remind", "shard/@event:holder_quiet")
+__checksum__ = "sha256:79c66945726ee0d25edb5fc65d1954ce0dc27a66c09fbad16af51a89279ed847"
+__collected__ = (
+    "shard-1/@event:remind",
+    "shard-1/@event:holder_quiet",
+    "shard-1/@event:holder_back",
+    "shard-2/@event:remind",
+    "shard-2/@event:holder_quiet",
+    "shard-2/@event:holder_back",
+)
 
 
 class Job(BaseModel):
@@ -32,6 +39,11 @@ class HolderQuiet(BaseModel):
     since: str
 
 
+class HolderBack(BaseModel):
+    holder: str
+    quiet_since: str
+
+
 class HolderLost(BaseModel):
     holder: str
     reason: Literal["released", "revoked"]
@@ -42,29 +54,62 @@ ShardContext = Context[Shard]
 
 
 class events:
-    class shard:
+    class shard_1:
         class rendered(Occurrence[None]):
             name = "rendered"
-            workflow = "shard"
+            workflow = "shard-1"
 
         class packaged(Occurrence[None]):
             name = "packaged"
-            workflow = "shard"
+            workflow = "shard-1"
 
         class remind(Occurrence[None]):
             name = "remind"
-            workflow = "shard"
+            workflow = "shard-1"
 
         class holder_quiet(Occurrence[HolderQuiet]):
             name = "holder_quiet"
-            workflow = "shard"
+            workflow = "shard-1"
+
+        class holder_back(Occurrence[HolderBack]):
+            name = "holder_back"
+            workflow = "shard-1"
 
         class holder_lost(Occurrence[HolderLost]):
             name = "holder_lost"
-            workflow = "shard"
+            workflow = "shard-1"
+
+    class shard_2:
+        class rendered(Occurrence[None]):
+            name = "rendered"
+            workflow = "shard-2"
+
+        class packaged(Occurrence[None]):
+            name = "packaged"
+            workflow = "shard-2"
+
+        class remind(Occurrence[None]):
+            name = "remind"
+            workflow = "shard-2"
+
+        class holder_quiet(Occurrence[HolderQuiet]):
+            name = "holder_quiet"
+            workflow = "shard-2"
+
+        class holder_back(Occurrence[HolderBack]):
+            name = "holder_back"
+            workflow = "shard-2"
+
+        class holder_lost(Occurrence[HolderLost]):
+            name = "holder_lost"
+            workflow = "shard-2"
 
 
 class states:
-    class shard:
-        rendering = StateRef("shard/rendering", emits=(events.shard.rendered,))
-        packaging = StateRef("shard/packaging", emits=(events.shard.packaged,))
+    class shard_1:
+        rendering = StateRef("shard-1/rendering", emits=(events.shard_1.rendered,))
+        packaging = StateRef("shard-1/packaging", emits=(events.shard_1.packaged,))
+
+    class shard_2:
+        rendering = StateRef("shard-2/rendering", emits=(events.shard_2.rendered,))
+        packaging = StateRef("shard-2/packaging", emits=(events.shard_2.packaged,))

@@ -73,4 +73,5 @@ stateous compile examples/deploys/flow.py
 stateous init supervisor examples/deploys/build/deploys.json examples/deploys-supervisor
 ```
 
-`init supervisor` keeps the routines you wrote and writes `contract.py` again.
+`init supervisor` keeps the routines you wrote and writes `contract.py` again. It also
+writes a `pyproject.toml` in the supervisor's folder: delete it, this example does not keep one.

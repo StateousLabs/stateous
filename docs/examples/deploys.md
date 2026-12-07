@@ -240,6 +240,17 @@ stateous token fire REL-2 fixed
 
 The deploy runs again. Without the reset, the next failure would be the fourth, and the token would go back to `fixing`. With it, the token has three more tries.
 
+## Change the workflow
+
+Edit `flow.py`, then write the two generated files again:
+
+```bash
+stateous compile examples/deploys/flow.py
+stateous init supervisor examples/deploys/build/deploys.json examples/deploys-supervisor
+```
+
+`init supervisor` keeps the routines you wrote and writes `contract.py` again. It also writes a `pyproject.toml` in the supervisor's folder. Delete it: this example does not keep one.
+
 ## What the tests check
 
 `tests/examples/test_deploys.py` runs the example in one process, with a clock that it moves. It checks these points:
