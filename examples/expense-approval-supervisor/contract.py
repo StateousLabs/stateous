@@ -1,5 +1,5 @@
 # GENERATED from the `expense-approval` workflow — do not edit.
-# sha256:f66c19648ea0e6eee4fc028d3f41d274af8e2a9884dd4cc4ee6a67a365074f26
+# sha256:b8bc18c76d3f72a2c2c76730b37b2a317f78a2192a9382e6e95ad51d5964a32f
 from __future__ import annotations
 
 from pydantic import BaseModel
@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from stateous import Context, Occurrence, StateRef
 
 __workflow__ = "expense-approval"
-__checksum__ = "sha256:f66c19648ea0e6eee4fc028d3f41d274af8e2a9884dd4cc4ee6a67a365074f26"
+__checksum__ = "sha256:b8bc18c76d3f72a2c2c76730b37b2a317f78a2192a9382e6e95ad51d5964a32f"
 __collected__ = ("@event:comment_added", "@event:remind")
 
 
@@ -15,11 +15,16 @@ class Claim(BaseModel):
     employee: str
     amount: int
     description: str = ""
+    review_task: int | None = None
 
 
 class Comment(BaseModel):
     by: str
     text: str
+
+
+class Reminder(BaseModel):
+    task: int
 
 
 ClaimContext = Context[Claim]
@@ -41,7 +46,7 @@ class events:
     class comment_added(Occurrence[Comment]):
         name = "comment_added"
 
-    class remind(Occurrence[None]):
+    class remind(Occurrence[Reminder]):
         name = "remind"
 
 

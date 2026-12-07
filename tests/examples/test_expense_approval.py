@@ -235,13 +235,59 @@ def test_a_review_that_waits_too_long_sends_a_reminder(plane: ControlPlane, cloc
 
     clock.pass_days(1)  # the reminder is due
     plane.tick()
-    run_until(plane, lambda: any(t.startswith("reminder:") for t in notes(plane, "CLAIM-1")))
+    run_until(plane, lambda: reminders(plane, "CLAIM-1") == 1)
     assert state_of(plane, "CLAIM-1") == ("manager_review", "active")  # nothing moved
 
-    clock.pass_days(6)  # a week in all: the review times out and the claim is closed
+    clock.pass_days(1)  # and another one each day
     plane.tick()
-    assert state_of(plane, "CLAIM-1")[1] == "completed"
+    run_until(plane, lambda: reminders(plane, "CLAIM-1") == 2)
+
+
+def reminders(plane: ControlPlane, token: str) -> int:
+    return sum(text.startswith("reminder:") for text in notes(plane, token))
+
+
+def timers_for_reminders(plane: ControlPlane, token: str) -> int:
+    return sum(e.kind == "timer_set" and e.data["event"] == "remind" for e in plane.history(token))
+
+
+def test_a_review_that_nobody_decides_goes_back_to_the_employee(
+    plane: ControlPlane, clock: Clock
+) -> None:
+    plane.start("CLAIM-1", CLAIM)
+    run_until(plane, waits_for(plane, "CLAIM-1", "a manager"))
+
+    clock.pass_days(7)  # a week: the review times out
+    plane.tick()
+
+    assert state_of(plane, "CLAIM-1") == ("revising", "active")  # not closed, and not paid
     assert "timeout" in [e.data.get("event") for e in plane.history("CLAIM-1")]
+    plane.fire("CLAIM-1", "resubmitted")  # the employee sends it again
+    assert state_of(plane, "CLAIM-1") == ("manager_review", "active")
+
+
+@pytest.mark.parametrize("moved_to", ["finance_review", "revising"])
+def test_a_reminder_of_an_earlier_review_does_nothing(plane: ControlPlane, moved_to: str) -> None:
+    plane.start("CLAIM-1", CLAIM)
+    run_until(plane, waits_for(plane, "CLAIM-1", "a manager"))
+    first_review = plane.get("CLAIM-1").context["review_task"]
+    if moved_to == "finance_review":
+        plane.fire("CLAIM-1", "approved", caller="manager")
+        run_until(plane, waits_for(plane, "CLAIM-1", "finance"))
+    else:
+        plane.fire("CLAIM-1", "rejected")
+        run_until(plane, lambda: plane.get("CLAIM-1").context["review_task"] is None)
+    assert state_of(plane, "CLAIM-1")[0] == moved_to
+    set_before = timers_for_reminders(plane, "CLAIM-1")
+
+    # The reminder of the manager's review reaches a collector after the claim moved on.
+    done_before = kinds(plane, "CLAIM-1").count("task_done")
+    plane.fire("CLAIM-1", "remind", {"task": first_review})
+    run_until(plane, lambda: kinds(plane, "CLAIM-1").count("task_done") > done_before)
+
+    assert reminders(plane, "CLAIM-1") == 0
+    assert timers_for_reminders(plane, "CLAIM-1") == set_before  # no second chain
+    assert state_of(plane, "CLAIM-1")[0] == moved_to
 
 
 def test_a_paused_claim_holds_its_events_until_resumed(plane: ControlPlane) -> None:

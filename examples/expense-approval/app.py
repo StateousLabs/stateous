@@ -10,7 +10,7 @@ GRAPH = Path(__file__).parent / "build" / "expense-approval.json"
 
 def authorize(caller: object, action: Action, labels: Mapping[str, str], target: Target) -> bool:
     """Only finance may fire `paid`. Everything else is allowed. The check reads the event
-    that is fired: `target.event`. A call with no caller is refused too."""
+    that is fired: `target.event`. A `paid` with no caller is refused too."""
     if action == "fire" and target.event == "paid":
         return caller == "finance"
     return True

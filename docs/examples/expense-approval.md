@@ -9,10 +9,10 @@ It uses these features of Stateous:
 | Feature | Where | What it does here |
 |---|---|---|
 | [Collector](../concepts/collector.md) | `flow.event("comment_added", payload=Comment, collect=True)` | A reviewer's comment becomes a note. The claim does not move. |
-| [Reset a count](../concepts/guards.md#start-a-count-again) | `reset_counts(["rejected"])` | A claim that is rejected three times in a row is closed. A resubmission with new papers starts the count again. |
+| [Reset a count](../concepts/guards.md#start-a-count-again) | `reset_counts(["rejected"])` | A claim that is rejected three times in a row ends. A resubmission with new papers starts the count again. |
 | [Authorizer target](../concepts/tenancy.md) | `authorize` in `app.py`: `target.event == "paid"` | Only finance may fire `paid`. |
 | [Waiting routines](../concepts/tasks-and-routines.md) | `return None` in a routine | A review waits for a person. The decision is an event that comes from outside. |
-| [Timeouts and reminders](../concepts/timers.md) | `timeout="7d"` and `ctx.schedule` | A review that waits a day gets a reminder. After a week the claim is closed. |
+| [Timeouts and reminders](../concepts/timers.md) | `timeout="7d"` and `ctx.schedule` | A review that waits a day gets a reminder. After a week it goes back to the employee. |
 | [Pause and resume](../concepts/pause-resume-cancel.md) | `pause`, `resume` | A paused claim holds its events. They apply when it resumes. |
 | [Purge](../concepts/pause-resume-cancel.md#purge) | `purge` | After payment, the claim is deleted for good. |
 
@@ -27,17 +27,23 @@ flowchart TD
     manager_review -->|"rejected, fewer than 3"| revising
     finance_review -->|"rejected, fewer than 3"| revising
     revising -->|resubmitted| manager_review
-    manager_review -->|"rejected (3rd), timeout"| done
-    finance_review -->|"rejected (3rd), timeout"| done
+    manager_review -->|"rejected (3rd)"| done
+    finance_review -->|"rejected (3rd)"| done
+    manager_review -->|timeout| revising
+    finance_review -->|timeout| revising
 ```
 
 The events `comment_added` and `remind` are not in the diagram. No state has a transition on them, so a collector takes them. The claim stays where it is.
 
 A review waits for a person. Its routine writes a note, sets a reminder for a day later, and returns `None`. The task waits. The decision is an event that a person fires from outside, here `approved`, `rejected` or `paid`.
 
-The reminder is the event `remind`. A collector writes a note and sets the next reminder. A timer belongs to the state that the claim is in, so the reminders stop when the claim moves on. A review that nobody decides in 7 days gets the event `timeout`, and the claim is closed.
+The reminder is the event `remind`. A collector writes a note and sets the next reminder.
 
-A claim that is rejected three times in a row is closed. The guard is `count('rejected') < 3`. A resubmission with new papers is a new start. Then `reset_counts(["rejected"])` starts the count again, and the claim gets three more rejections.
+A reminder can be collected after the claim moved on, for example when it was queued just before the manager approved. The review writes its task into the claim as `review_task`, and the reminder carries that task. The collector does nothing when they differ. So no second chain of reminders starts, and the employee is not reminded of a review.
+
+A review that nobody decides in 7 days gets the event `timeout`. The claim goes back to `revising`, to its employee, and is not closed. Closing it would look like a payment.
+
+A claim that is rejected three times in a row ends. The guard is `count('rejected') < 3`. A resubmission with new papers is a new start. Then `reset_counts(["rejected"])` starts the count again, and the claim gets three more rejections.
 
 ## The workflow
 
@@ -52,6 +58,11 @@ class Claim(BaseModel):
     employee: str
     amount: int  # what the employee asks for
     description: str = ""
+    review_task: int | None = None  # the review that waits now; a reminder checks it
+
+
+class Reminder(BaseModel):
+    task: int  # the review task that asked for it
 
 
 class Comment(BaseModel):
@@ -63,11 +74,11 @@ class Comment(BaseModel):
 # expense-approval/flow.py
 from stateous import END, START, Workflow
 
-from schemas import Claim, Comment
+from schemas import Claim, Comment, Reminder
 
 flow = Workflow("expense-approval", context=Claim)
 
-# A review waits for a person. Nobody decides in a week: the claim is closed.
+# A review waits for a person. Nobody decides in a week: the claim goes back to its employee.
 manager_review = flow.state("manager_review", timeout="7d")
 finance_review = flow.state("finance_review", timeout="7d")
 revising = flow.state("revising")  # the claim waits here for its employee
@@ -80,7 +91,7 @@ resubmitted = flow.event("resubmitted")
 # Reviewers add comments, and a reminder comes now and then. Neither moves the claim:
 # the states have no transition on them, so a collector task takes them.
 flow.event("comment_added", payload=Comment, collect=True)
-flow.event("remind", collect=True)
+flow.event("remind", payload=Reminder, collect=True)
 
 flow.transition(START, manager_review)
 flow.transition(manager_review, finance_review, on=approved)
@@ -91,7 +102,7 @@ flow.transition(finance_review, END, on=paid)
 for review in (manager_review, finance_review):
     flow.transition(review, revising, on=rejected, when="count('rejected') < 3")
     flow.transition(review, END, on=rejected, otherwise=True)
-    flow.transition(review, END, on="timeout")
+    flow.transition(review, revising, on="timeout")
 flow.transition(revising, manager_review, on=resubmitted)
 ```
 
@@ -112,7 +123,7 @@ GRAPH = Path(__file__).parent / "build" / "expense-approval.json"
 
 def authorize(caller: object, action: Action, labels: Mapping[str, str], target: Target) -> bool:
     """Only finance may fire `paid`. Everything else is allowed. The check reads the event
-    that is fired: `target.event`. A call with no caller is refused too."""
+    that is fired: `target.event`. A `paid` with no caller is refused too."""
     if action == "fire" and target.event == "paid":
         return caller == "finance"
     return True
@@ -150,14 +161,17 @@ It uses `work.py`, which `finance_review` uses too:
 
 ```python
 # expense-approval-supervisor/work.py
-from contract import ClaimContext, events
+from contract import ClaimContext, Reminder, events
 
 
 def wait_for(ctx: ClaimContext, who: str) -> None:
     """The claim waits for a person, who decides from outside: the decision is an event
-    that the person fires. A reminder comes in a day, unless the claim has moved on."""
+    that the person fires. A reminder comes in a day, unless the claim has moved on.
+    The review writes its task into the claim: a reminder of an older review sees that
+    it is not this one, and does nothing."""
     ctx.note(f"the claim of {ctx['employee']} for {ctx['amount']} waits for {who}")
-    ctx.schedule(events.remind, after="1d")
+    ctx["review_task"] = ctx.task
+    ctx.schedule(events.remind(Reminder(task=ctx.task)), after="1d")
 ```
 
 This is the collector of `comment_added`. It returns `None`, and the claim does not move:
@@ -236,7 +250,7 @@ stateous token fire CLAIM-2 resubmitted
 stateous token fire CLAIM-2 rejected
 ```
 
-The last answer is `completed`: the claim is closed.
+The last answer is `completed`. Here that means the claim has ended: it was paid, or it was rejected for the last time. It does not mean paid. The history says which, just before `completed`: `paid in finance_review`, or `rejected in manager_review`.
 
 ## Pause, approve, pay and purge
 
@@ -266,7 +280,7 @@ stateous token purge CLAIM-1
 
 ## Reminders and timeouts
 
-A review that waits a day gets a reminder: a note that says the claim still waits for a decision. Another one follows each day. After 7 days the event `timeout` closes the claim. The tests move a clock, so they do not wait. To see a reminder, leave a claim for a day.
+A review that waits a day gets a reminder: a note that says the claim still waits for a decision. Another one follows each day. After 7 days the event `timeout` sends the claim back to its employee, in `revising`. The tests move a clock, so they do not wait. To see a reminder, leave a claim for a day.
 
 ## Change the workflow
 
@@ -286,9 +300,11 @@ stateous init supervisor examples/expense-approval/build/expense-approval.json e
 - The committed graph file and contract are current.
 - A claim is approved, then paid, then purged.
 - A comment is kept as a note, and the claim does not move.
-- A claim that is rejected three times is closed. After a reset, the same rejections do not close it.
+- A claim that is rejected three times ends. After a reset, the same rejections do not close it.
 - Only the caller `finance` may fire `paid`. Other callers get `Forbidden`, and nothing changes.
-- A review that waits a day gets a reminder. After a week the claim is closed.
+- A review that waits a day gets a reminder, and another one each day.
+- A review that nobody decides in a week goes back to the employee, not to the end.
+- A reminder of an earlier review does nothing after the claim moved to finance or back to the employee.
 - A paused claim holds `approved` until it is resumed.
 - `stateous serve` answers `/health` from the graph file, with no authorizer.
 

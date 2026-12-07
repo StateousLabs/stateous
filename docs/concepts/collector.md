@@ -99,6 +99,7 @@ The supervisor reports `done` with the context change. A handler that returns an
 - A collector never gives the token `error`, and never moves it.
 - A collected event with a repeated key makes one task.
 - Not guaranteed: the order of two collector tasks. Claims take the oldest first, but a retry goes behind.
+- Not guaranteed: two collector tasks that both read and rewrite one context key keep both changes. The later report wins and the other change is lost. Keep such data in notes or in distinct keys, or outside the context. See [Example: expense-approval](../examples/expense-approval.md), where comments are notes.
 
 ## See also
 

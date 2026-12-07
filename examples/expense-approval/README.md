@@ -11,7 +11,7 @@ expense-approval" on the site).
 | Reset a count | `stateous token reset-counts CLAIM-1 rejected` on resubmission; the guard is `count('rejected') < 3` |
 | Authorizer target | `authorize` in `app.py`: `target.event == "paid"`, only finance may fire it |
 | Waiting routines | a review returns `None`; the decision is an event from outside |
-| Timeouts, reminders | `timeout="7d"` on the reviews; `ctx.schedule(events.remind, after="1d")` |
+| Timeouts, reminders | `timeout="7d"` on the reviews; `ctx.schedule(events.remind(...), after="1d")`; a review that nobody decides goes back to `revising` |
 | Pause, resume, purge | `stateous token pause`, `resume`, `purge` |
 
 There is no agent, no git and no accounting system: the routines only say what they would
@@ -73,7 +73,7 @@ stateous token reset-counts CLAIM-1 rejected
 stateous token fire CLAIM-1 rejected
 ```
 
-Try it without the reset on a second claim. The last answer is `completed`:
+Try it without the reset on a second claim. The last answer is `completed`. Here that means the claim has ended: paid, or rejected for the last time. The history says which, just before `completed`: `paid in finance_review`, or `rejected in manager_review`.
 
 ```bash
 stateous token start CLAIM-2 '{"employee": "omar", "amount": 80}'
@@ -107,7 +107,7 @@ stateous token purge CLAIM-1
 ## Reminders
 
 A review that waits a day gets a reminder note, and another one each day. After 7 days the
-event `timeout` closes the claim. The tests move a clock; to see a reminder here, leave a
+event `timeout` sends the claim back to its employee, in `revising`. A reminder of an earlier review does nothing: the review writes its task into `review_task`, and the reminder carries it. The tests move a clock; to see a reminder here, leave a
 claim for a day.
 
 ## Change the workflow

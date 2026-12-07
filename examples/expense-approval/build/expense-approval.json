@@ -33,6 +33,7 @@
       "collect": true
     },
     "remind": {
+      "payload": "Reminder",
       "collect": true
     }
   },
@@ -65,7 +66,7 @@
     },
     {
       "from": "manager_review",
-      "to": "__end__",
+      "to": "revising",
       "on": "timeout"
     },
     {
@@ -82,7 +83,7 @@
     },
     {
       "from": "finance_review",
-      "to": "__end__",
+      "to": "revising",
       "on": "timeout"
     },
     {
@@ -103,6 +104,17 @@
         "description": {
           "default": "",
           "type": "string"
+        },
+        "review_task": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -123,6 +135,17 @@
       "required": [
         "by",
         "text"
+      ],
+      "type": "object"
+    },
+    "Reminder": {
+      "properties": {
+        "task": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task"
       ],
       "type": "object"
     }
