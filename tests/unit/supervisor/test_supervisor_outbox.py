@@ -46,10 +46,16 @@ class WatchingApi(FakeApi):
         await super().report(task, outcome, supervisor=supervisor, stop=stop)
 
     async def note(
-        self, task: int, text: str, *, attempt: int, stop: asyncio.Event | None = None
+        self,
+        task: int,
+        text: str,
+        *,
+        attempt: int,
+        supervisor: str,
+        stop: asyncio.Event | None = None,
     ) -> None:
         self.seen.append(kinds(self.outbox))
-        await super().note(task, text, attempt=attempt, stop=stop)
+        await super().note(task, text, attempt=attempt, supervisor=supervisor, stop=stop)
 
     async def set_memory(
         self,
@@ -58,10 +64,13 @@ class WatchingApi(FakeApi):
         value: Any,
         *,
         attempt: int,
+        supervisor: str,
         stop: asyncio.Event | None = None,
     ) -> None:
         self.seen.append(kinds(self.outbox))
-        await super().set_memory(task, key, value, attempt=attempt, stop=stop)
+        await super().set_memory(
+            task, key, value, attempt=attempt, supervisor=supervisor, stop=stop
+        )
 
 
 def test_each_message_is_in_the_outbox_when_it_is_sent_and_leaves_after_it() -> None:
@@ -191,10 +200,16 @@ class LosingApi(FakeApi):
         self.release = asyncio.Event()
 
     async def note(
-        self, task: int, text: str, *, attempt: int, stop: asyncio.Event | None = None
+        self,
+        task: int,
+        text: str,
+        *,
+        attempt: int,
+        supervisor: str,
+        stop: asyncio.Event | None = None,
     ) -> None:
         await self.release.wait()
-        await super().note(task, text, attempt=attempt, stop=stop)
+        await super().note(task, text, attempt=attempt, supervisor=supervisor, stop=stop)
 
 
 def test_the_messages_of_a_task_the_control_plane_took_back_leave_the_outbox() -> None:

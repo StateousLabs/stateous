@@ -17,6 +17,7 @@ from stateous.control.engine import (
     TaskNotHeld,
     TokenNotActive,
     TokenNotFound,
+    _Refusal,  # pyright: ignore[reportPrivateUsage]
 )
 from stateous.control.errors import ControlPlaneError
 from stateous.model.wire import EventRecord, Outcome, TaskGrant
@@ -61,8 +62,15 @@ def test_a_claim_hands_out_the_task_with_what_the_routine_needs() -> None:
     assert grant.entered_by == EventRecord("__started__", None)
     claim = engine.history("T-1")[-1]
     assert (claim.kind, claim.data) == (
-        "task_claimed", {"task": grant.task, "supervisor": "box-1", "attempt": 1},
-    )  # fmt: skip
+        "task_claimed",
+        {
+            "task": grant.task,
+            "supervisor": "box-1",
+            "holder": "box-1",
+            "attempt": 1,
+            "reserved": False,
+        },
+    )
 
 
 def test_a_claim_takes_only_the_states_the_supervisor_serves() -> None:
@@ -191,7 +199,7 @@ def test_a_waiting_task_ends_its_lease_and_a_report_from_outside_moves_the_token
     assert waiting.token.state == "coding"
     assert kinds(engine, "T-1")[-1] == "task_waiting"
     assert engine.heartbeat("box-1", [grant.task]) == [grant.task]  # no longer its own
-    assert engine.report(grant.task, done()).token.state == "testing"
+    assert engine.report(grant.task, done(), supervisor="box-1").token.state == "testing"
 
 
 def test_a_waiting_task_is_done_when_a_fired_event_moves_the_token() -> None:
@@ -212,10 +220,45 @@ def test_only_the_supervisor_that_holds_a_task_reports_it() -> None:
 
     with pytest.raises(TaskNotHeld, match="box-2"):
         engine.report(grant.task, done(), supervisor="box-2")
-    with pytest.raises(TaskNotHeld, match="waiting"):
-        engine.report(grant.task, Outcome(kind="waiting"))
     with pytest.raises(TaskNotFound):
-        engine.report(999, done())
+        engine.report(999, done(), supervisor="box-1")
+
+
+def test_report_note_and_memory_need_the_supervisor_keyword() -> None:
+    engine = new_engine()
+    engine.start("T-1", TICKET)
+    grant = claimed(engine)
+
+    with pytest.raises(TypeError):
+        engine.report(grant.task, done())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        engine.note(grant.task, "x")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        engine.set_memory(grant.task, "k", 1)  # type: ignore[call-arg]
+
+
+def test_a_report_of_a_waiting_task_names_the_supervisor_that_holds_it() -> None:
+    engine = new_engine()
+    engine.start("T-1", TICKET)
+    grant = claimed(engine)
+    engine.report(grant.task, Outcome(kind="waiting"), supervisor="box-1")
+
+    with pytest.raises(TaskNotHeld, match="box-2"):
+        engine.report(grant.task, done(), supervisor="box-2")
+    with pytest.raises(TaskNotHeld, match="waits"):
+        engine.report(grant.task, Outcome(kind="waiting"), supervisor="box-1")
+    assert engine.report(grant.task, done(), supervisor="box-1").token.state == "testing"
+
+
+def test_note_and_memory_from_another_supervisor_are_task_not_held() -> None:
+    engine = new_engine()
+    engine.start("T-1", TICKET)
+    grant = claimed(engine)
+
+    with pytest.raises(TaskNotHeld, match="box-2"):
+        engine.note(grant.task, "x", supervisor="box-2")
+    with pytest.raises(TaskNotHeld, match="box-2"):
+        engine.set_memory(grant.task, "k", 1, supervisor="box-2")
 
 
 def test_a_task_that_is_done_takes_no_more_reports() -> None:
@@ -245,6 +288,38 @@ def test_a_failed_attempt_is_tried_again_while_retries_allow() -> None:
     assert history[-1].data == {"task": grant.task, "attempt": 2}
     again = claimed(engine, "box-2")
     assert (again.task, again.attempt) == (grant.task, 2)
+
+
+def test_retries_count_failed_attempts_and_not_claims() -> None:
+    engine = new_engine()
+    engine.start("T-1", TICKET)
+    task_id = 0
+    for _ in range(3):  # coding: retries=2, so the third failure ends the retries
+        grant = claimed(engine)
+        task_id = grant.task
+        engine.report(grant.task, failed(), supervisor="box-1")
+
+    assert engine.get("T-1").state == "triage"  # coding --error--> triage
+    with engine.store.transaction(datetime.now(UTC)) as tx:
+        task = tx.task(task_id)
+        assert task is not None
+        assert (task.failures, task.attempt) == (3, 3)
+
+
+def test_an_ended_lease_under_retry_adds_a_failure() -> None:
+    clock = Clock()
+    engine = new_engine(clock=clock)
+    engine.start("T-1", TICKET)
+    grant = claimed(engine)
+
+    clock.advance(minutes=3)
+    engine.tick()
+
+    assert kinds(engine, "T-1")[-2:] == ["task_failed", "task_retrying"]
+    with engine.store.transaction(clock()) as tx:
+        task = tx.task(grant.task)
+        assert task is not None
+        assert task.failures == 1
 
 
 def test_when_the_retries_are_used_up_the_token_gets_error() -> None:
@@ -279,7 +354,7 @@ def test_a_failed_report_from_outside_is_an_attempt_too() -> None:
     grant = claimed(engine)
     engine.report(grant.task, Outcome(kind="waiting"), supervisor="box-1")
 
-    engine.report(grant.task, failed("CI: the build broke"))
+    engine.report(grant.task, failed("CI: the build broke"), supervisor="box-1")
 
     assert claimed(engine).attempt == 2
 
@@ -317,7 +392,7 @@ def test_a_note_is_a_line_of_progress_in_the_history() -> None:
     engine.start("T-1", TICKET)
     grant = claimed(engine)
 
-    engine.note(grant.task, "  wrote the tests  ")
+    engine.note(grant.task, "  wrote the tests  ", supervisor="box-1")
 
     last = engine.history("T-1")[-1]
     assert (last.kind, last.data) == ("note", {"task": grant.task, "text": "wrote the tests"})
@@ -330,7 +405,7 @@ def test_a_note_is_1_to_500_characters(text: str) -> None:
     grant = claimed(engine)
 
     with pytest.raises(InvalidPayload, match="1 to 500"):
-        engine.note(grant.task, text)
+        engine.note(grant.task, text, supervisor="box-1")
 
 
 def test_a_note_for_a_task_no_one_works_on_is_refused() -> None:
@@ -340,7 +415,7 @@ def test_a_note_for_a_task_no_one_works_on_is_refused() -> None:
     engine.report(grant.task, done(), supervisor="box-1")
 
     with pytest.raises(TaskNotHeld):
-        engine.note(grant.task, "late")
+        engine.note(grant.task, "late", supervisor="box-1")
 
 
 # ── the routine memory ───────────────────────────────────────────────────
@@ -351,7 +426,7 @@ def test_memory_is_saved_at_once_and_the_history_records_the_key_only() -> None:
     engine.start("T-1", TICKET)
     grant = claimed(engine)
 
-    engine.set_memory(grant.task, "dev", "session-1")
+    engine.set_memory(grant.task, "dev", "session-1", supervisor="box-1")
 
     last = engine.history("T-1")[-1]
     assert (last.kind, last.data) == ("memory_set", {"state": "coding", "memory_key": "dev"})
@@ -363,7 +438,7 @@ def test_a_retry_and_a_later_visit_see_the_memory_of_their_state() -> None:
     engine = new_engine()
     engine.start("T-1", TICKET)
     first = claimed(engine)
-    engine.set_memory(first.task, "dev", "s-1")
+    engine.set_memory(first.task, "dev", "s-1", supervisor="box-1")
     engine.report(first.task, failed(), supervisor="box-1")
 
     retry = claimed(engine)
@@ -382,10 +457,10 @@ def test_none_deletes_a_key_and_deleting_an_absent_key_records_nothing() -> None
     engine = new_engine()
     engine.start("T-1", TICKET)
     grant = claimed(engine)
-    engine.set_memory(grant.task, "dev", "s-1")
+    engine.set_memory(grant.task, "dev", "s-1", supervisor="box-1")
 
-    engine.set_memory(grant.task, "dev", None)
-    engine.set_memory(grant.task, "dev", None)
+    engine.set_memory(grant.task, "dev", None, supervisor="box-1")
+    engine.set_memory(grant.task, "dev", None, supervisor="box-1")
 
     assert kinds(engine, "T-1")[-2:] == ["memory_set", "memory_deleted"]
     assert memory_of(engine, "T-1", "coding") == {}
@@ -395,7 +470,7 @@ def test_memory_is_deleted_when_the_token_ends() -> None:
     engine = new_engine()
     engine.start("T-1", TICKET)
     grant = claimed(engine)
-    engine.set_memory(grant.task, "dev", "s-1")
+    engine.set_memory(grant.task, "dev", "s-1", supervisor="box-1")
 
     engine.report(grant.task, Outcome(kind="event", event="stuck"), supervisor="box-1")
 
@@ -410,7 +485,7 @@ def test_a_memory_value_that_is_not_json_is_refused(value: object) -> None:
     grant = claimed(engine)
 
     with pytest.raises(InvalidPayload, match="not JSON"):
-        engine.set_memory(grant.task, "dev", value)
+        engine.set_memory(grant.task, "dev", value, supervisor="box-1")
 
     assert memory_of(engine, "T-1", "coding") == {}
 
@@ -422,7 +497,7 @@ def test_a_memory_key_is_1_to_128_characters(key: str) -> None:
     grant = claimed(engine)
 
     with pytest.raises(InvalidPayload, match="1 to 128"):
-        engine.set_memory(grant.task, key, "v")
+        engine.set_memory(grant.task, key, "v", supervisor="box-1")
 
 
 def test_a_report_that_routing_refuses_after_the_decision_raises(
@@ -432,8 +507,8 @@ def test_a_report_that_routing_refuses_after_the_decision_raises(
     engine.start("T-1", TICKET)
     grant = claimed(engine)
 
-    def refuses(*_: object, **__: object) -> str:
-        return "a refusal the decision did not foresee"
+    def refuses(*_: object, **__: object) -> _Refusal:
+        return _Refusal("a refusal the decision did not foresee")
 
     monkeypatch.setattr(engine, "_route", refuses)
 
@@ -461,7 +536,9 @@ def test_a_late_report_from_an_old_attempt_is_refused_and_does_not_move_the_toke
     with pytest.raises(TaskNotHeld, match=r"attempt 2.*attempt 1"):
         engine.report(grant.task, done(), supervisor="box-1", attempt=1)
     with pytest.raises(TaskNotHeld, match=r"attempt 2.*attempt 1"):
-        engine.report(grant.task, Outcome(kind="event", event="done", attempt=1))
+        engine.report(
+            grant.task, Outcome(kind="event", event="done", attempt=1), supervisor="box-1"
+        )
 
     assert engine.get("T-1").state == "coding"
     assert engine.report(grant.task, done(), supervisor="box-1", attempt=2).token.state == "testing"
@@ -481,12 +558,12 @@ def test_a_note_or_memory_from_an_old_attempt_is_refused() -> None:
     grant = requeued(engine)
 
     with pytest.raises(TaskNotHeld, match=r"attempt 2.*attempt 1"):
-        engine.note(grant.task, "late", attempt=1)
+        engine.note(grant.task, "late", attempt=1, supervisor="box-1")
     with pytest.raises(TaskNotHeld, match=r"attempt 2.*attempt 1"):
-        engine.set_memory(grant.task, "dev", "s-1", attempt=1)
+        engine.set_memory(grant.task, "dev", "s-1", attempt=1, supervisor="box-1")
 
-    engine.note(grant.task, "now", attempt=2)
-    engine.set_memory(grant.task, "dev", "s-2", attempt=2)
+    engine.note(grant.task, "now", attempt=2, supervisor="box-1")
+    engine.set_memory(grant.task, "dev", "s-2", attempt=2, supervisor="box-1")
     assert memory_of(engine, "T-1", "coding") == {"dev": "s-2"}
 
 
@@ -499,9 +576,9 @@ def test_a_request_for_an_old_attempt_raises_attempt_over() -> None:
     with pytest.raises(AttemptOver) as report:
         engine.report(grant.task, done(), supervisor="box-1", attempt=1)
     with pytest.raises(AttemptOver):
-        engine.note(grant.task, "late", attempt=1)
+        engine.note(grant.task, "late", attempt=1, supervisor="box-1")
     with pytest.raises(AttemptOver):
-        engine.set_memory(grant.task, "dev", "s-1", attempt=1)
+        engine.set_memory(grant.task, "dev", "s-1", attempt=1, supervisor="box-1")
 
     assert isinstance(report.value, TaskNotHeld)
     assert report.value.code == "attempt_over"
@@ -528,7 +605,7 @@ def test_a_request_for_a_task_that_is_not_held_is_task_not_held() -> None:
         engine.report(grant.task, done(), supervisor="box-2")
     engine.report(grant.task, done(), supervisor="box-1")
     with pytest.raises(TaskNotHeld) as ended:
-        engine.note(grant.task, "late")
+        engine.note(grant.task, "late", supervisor="box-1")
 
     assert (other.value.code, ended.value.code) == ("task_not_held", "task_not_held")
 
@@ -558,9 +635,9 @@ def test_a_report_without_an_attempt_is_taken_as_before() -> None:
     engine = new_engine()
     grant = requeued(engine)
 
-    engine.note(grant.task, "from outside")
+    engine.note(grant.task, "from the holder", supervisor="box-1")
 
-    assert engine.report(grant.task, done()).token.state == "testing"
+    assert engine.report(grant.task, done(), supervisor="box-1").token.state == "testing"
 
 
 def test_the_attempt_mismatch_message_is_neutral_about_direction() -> None:
@@ -613,9 +690,9 @@ def test_a_late_report_note_and_memory_after_the_lease_ended_are_refused_by_atte
     with pytest.raises(TaskNotHeld, match=r"attempt 2.*attempt 1"):
         engine.report(grant.task, done(), supervisor="box-1", attempt=1)
     with pytest.raises(TaskNotHeld, match=r"attempt 2.*attempt 1"):
-        engine.note(grant.task, "late", attempt=1)
+        engine.note(grant.task, "late", attempt=1, supervisor="box-1")
     with pytest.raises(TaskNotHeld, match=r"attempt 2.*attempt 1"):
-        engine.set_memory(grant.task, "dev", "s-1", attempt=1)
+        engine.set_memory(grant.task, "dev", "s-1", attempt=1, supervisor="box-1")
 
     assert engine.get("T-1").state == "coding"
     assert engine.report(again.task, done(), supervisor="box-1", attempt=2).token.state == (

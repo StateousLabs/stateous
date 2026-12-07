@@ -90,9 +90,9 @@ def test_report_heartbeat_note_and_memory_use_the_contracts_paths_and_bodies() -
         try:
             await api.report(7, outcome, supervisor="box-1")
             lost = await api.heartbeat("box-1", [7, 3])
-            await api.note(7, "half done", attempt=2)
-            await api.set_memory(7, "dev", "s-1", attempt=2)
-            await api.set_memory(7, "dev", None, attempt=2)
+            await api.note(7, "half done", attempt=2, supervisor="box-1")
+            await api.set_memory(7, "dev", "s-1", attempt=2, supervisor="box-1")
+            await api.set_memory(7, "dev", None, attempt=2, supervisor="box-1")
             return lost
         finally:
             await api.aclose()
@@ -101,9 +101,17 @@ def test_report_heartbeat_note_and_memory_use_the_contracts_paths_and_bodies() -
     assert seen == [
         ("POST", "/tasks/7/report", {**outcome.to_json(), "supervisor": "box-1"}),
         ("POST", "/tasks/heartbeat", {"supervisor": "box-1", "tasks": [7, 3]}),
-        ("POST", "/tasks/7/note", {"text": "half done", "attempt": 2}),
-        ("PUT", "/tasks/7/memory", {"key": "dev", "value": "s-1", "attempt": 2}),
-        ("PUT", "/tasks/7/memory", {"key": "dev", "value": None, "attempt": 2}),
+        ("POST", "/tasks/7/note", {"text": "half done", "attempt": 2, "supervisor": "box-1"}),
+        (
+            "PUT",
+            "/tasks/7/memory",
+            {"key": "dev", "value": "s-1", "attempt": 2, "supervisor": "box-1"},
+        ),
+        (
+            "PUT",
+            "/tasks/7/memory",
+            {"key": "dev", "value": None, "attempt": 2, "supervisor": "box-1"},
+        ),
     ]
 
 
@@ -138,7 +146,7 @@ def test_an_unreachable_control_plane_is_tried_again_with_one_log_line_each_time
     async def scenario() -> None:
         api = api_with(handler, delays)
         try:
-            await api.note(7, "still here", attempt=1)
+            await api.note(7, "still here", attempt=1, supervisor="box-1")
         finally:
             await api.aclose()
 
@@ -166,7 +174,7 @@ def test_a_control_plane_that_is_not_serving_is_tried_again_and_the_log_names_wh
     async def scenario() -> None:
         api = api_with(handler, [])
         try:
-            await api.note(7, "still here", attempt=1)
+            await api.note(7, "still here", attempt=1, supervisor="box-1")
         finally:
             await api.aclose()
 
@@ -192,7 +200,7 @@ def test_the_backoff_grows_to_30_seconds_and_stays_there() -> None:
     async def scenario() -> None:
         api = api_with(handler, delays)
         try:
-            await api.note(1, "x", attempt=1)
+            await api.note(1, "x", attempt=1, supervisor="box-1")
         finally:
             await api.aclose()
 
@@ -233,7 +241,7 @@ def test_a_refusal_is_not_tried_again(status: int, answer: Any, message: str, co
     async def scenario() -> None:
         api = api_with(handler, delays)
         try:
-            await api.note(7, "x", attempt=1)
+            await api.note(7, "x", attempt=1, supervisor="box-1")
         finally:
             await api.aclose()
 
@@ -311,11 +319,11 @@ def test_a_send_after_stop_has_one_try_and_then_raises_gave_up(call: str) -> Non
             if call == "report":
                 await api.report(7, Outcome(kind="waiting"), supervisor="box-1", stop=stop)
             elif call == "note":
-                await api.note(7, "one", attempt=1, stop=stop)
+                await api.note(7, "one", attempt=1, supervisor="box-1", stop=stop)
             elif call == "heartbeat":
                 await api.heartbeat("box-1", [7], stop=stop)
             else:
-                await api.set_memory(7, "dev", "s-1", attempt=1, stop=stop)
+                await api.set_memory(7, "dev", "s-1", attempt=1, supervisor="box-1", stop=stop)
         finally:
             await api.aclose()
 
@@ -334,7 +342,7 @@ def test_a_send_that_reaches_the_control_plane_after_stop_is_not_given_up() -> N
         stop = asyncio.Event()
         stop.set()
         try:
-            await api.note(7, "one", attempt=1, stop=stop)
+            await api.note(7, "one", attempt=1, supervisor="box-1", stop=stop)
         finally:
             await api.aclose()
 

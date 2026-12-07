@@ -65,17 +65,24 @@ def _run(plane: AsCaller, name: str, args: dict[str, Any]) -> Any:
         return {"lost": plane.heartbeat(supervisor, checks.task_ids(args.get("tasks")))}
     task = _task(args.get("task"))
     if name == "report":
-        named = args.get("supervisor")
-        supervisor = None if named is None else checks.supervisor_name(named)
+        supervisor = checks.required_supervisor(args)
         plane.report(task, Outcome.from_json(args.get("outcome")), supervisor=supervisor)
     elif name == "note":
+        supervisor = checks.required_supervisor(args)
         text = checks.note_text(args.get("text"))
-        plane.note(task, text, attempt=checks.attempt(args.get("attempt")))
+        plane.note(task, text, supervisor=supervisor, attempt=checks.attempt(args.get("attempt")))
     else:  # set_memory: `Call` admits only the six names
+        supervisor = checks.required_supervisor(args)
         key = checks.name(args.get("key"), "key", code="invalid_payload")
         if "value" not in args:
             raise WireError("memory needs a 'value'; null deletes the key")
-        plane.set_memory(task, key, args["value"], attempt=checks.attempt(args.get("attempt")))
+        plane.set_memory(
+            task,
+            key,
+            args["value"],
+            supervisor=supervisor,
+            attempt=checks.attempt(args.get("attempt")),
+        )
     return None
 
 

@@ -96,8 +96,8 @@ def test_a_lost_reply_retried_with_the_same_request_gets_the_same_grant(tmp_path
 class NoAttemptOnNotes(MemoryQueue):
     """A broken transport: it drops the attempt of a note."""
 
-    async def note(self, task: int, text: str, *, attempt: int) -> None:
-        await self._call(Call("note", {"task": task, "text": text}))
+    async def note(self, task: int, text: str, *, attempt: int, supervisor: str) -> None:
+        await self._call(Call("note", {"task": task, "text": text, "supervisor": supervisor}))
 
 
 async def drops_attempts(plane: ControlPlane) -> Transport:

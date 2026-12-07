@@ -28,6 +28,7 @@ from stateous.cli.serving import (
     Serving,
     configure_logging,
     prepare_serve,
+    prepare_serve_app,
 )
 from stateous.control.inprocess import InProcess
 from stateous.control.plane import ControlPlane
@@ -50,13 +51,23 @@ the loop (`asyncio.to_thread`). Then the command exits."""
 
 
 def serve(
-    graph: Path,
-    db: str,
+    graph: Path | None,
+    db: str | None,
     listen: str,
     supervise_folder: Path | None,
     namespace: str | None = None,
+    app: str | None = None,
 ) -> None:
-    """The body of `stateous serve`."""
+    """The body of `stateous serve`: a graph file, or `--app module:function`."""
+    from stateous.cli.main import DEFAULT_DB
+
+    if app is None and graph is None:
+        exit_with("give a GRAPH file or --app module:function")
+    if app is not None and (graph is not None or db is not None or namespace is not None):
+        exit_with(
+            "--app cannot be combined with a GRAPH file, --db or --namespace: "
+            "the function sets the database and the namespace"
+        )
     configure_logging()
     folder: Folder | None = None
     if supervise_folder is not None:
@@ -65,7 +76,11 @@ def serve(
         except FolderError as error:
             exit_with(str(error))
     try:
-        serving = prepare_serve(graph, db, listen, namespace=namespace)
+        if app is not None:
+            serving = prepare_serve_app(app, listen)
+        else:
+            assert graph is not None
+            serving = prepare_serve(graph, db or DEFAULT_DB, listen, namespace=namespace)
     except ServeRefused as error:
         exit_with(str(error))
     typer.echo(f"serving on {serving.url} (Ctrl-C stops)", err=True)

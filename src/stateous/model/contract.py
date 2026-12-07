@@ -19,6 +19,9 @@ F = TypeVar("F", bound=Callable[..., Any])
 O = TypeVar("O", bound=Occurrence[Any])  # noqa: E741 — the convention for this parameter is O
 """The events of one state: the union of its occurrence classes."""
 _LABEL = "__stateous_implements__"
+_COLLECTS = "__stateous_collects__"
+EVENT_PREFIX = "@event:"
+"""A collector's claim name is this and the event's name."""
 _DEFS = "#/$defs/"
 
 
@@ -202,3 +205,58 @@ def implementation_of(function: Callable[..., Any]) -> StateRef[Any] | None:
     """The state a function is the routine for, if any."""
     label: object = getattr(function, _LABEL, None)
     return cast("StateRef[Any]", label) if isinstance(label, StateRef) else None
+
+
+def claim_name(event: type[Occurrence[Any]]) -> str:
+    """The claim name of the collector of an event: `@event:<name>`, or
+    `<workflow>/@event:<name>` for an event of a child workflow."""
+    own = f"{EVENT_PREFIX}{event.name}"
+    return own if event.workflow is None else f"{event.workflow}/{own}"
+
+
+def on_event(event: type[Occurrence[Any]]) -> Callable[[F], F]:
+    """Mark a function as the collector of an event. The supervisor runs it for each
+    collector task of the event. The token does not move.
+
+    ```python
+    @on_event(events.answer_noted)
+    async def keep_answer(ctx: TicketContext, payload: Answer) -> None:
+        ctx["last_answer"] = payload.text
+    ```
+
+    The function takes `ctx` and the event's payload (None for an event without a
+    payload). It returns None: a collector cannot return an event.
+
+    Args:
+        event: The event, from `contract.events`. It must be one that the workflow
+            collects (`collect=True`, or `flow.collect(...)`).
+
+    Returns:
+        A decorator. It returns the function unchanged, with a mark.
+
+    Raises:
+        TypeError: `event` is not an event class of the contract.
+    """
+    if not (isinstance(event, type) and issubclass(event, Occurrence)):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise TypeError(f"@on_event takes an event from contract.events, not {event!r}")
+
+    def decorate(function: F) -> F:
+        setattr(function, _COLLECTS, event)
+        return function
+
+    return decorate
+
+
+def collected_event(function: Callable[..., Any]) -> type[Occurrence[Any]] | None:
+    """The event a function is the collector for, if any."""
+    label: object = getattr(function, _COLLECTS, None)
+    if isinstance(label, type) and issubclass(label, Occurrence):
+        return cast("type[Occurrence[Any]]", label)
+    return None
+
+
+def collector_of(function: Callable[..., Any]) -> str | None:
+    """The claim name of the event a function is the collector for, if any:
+    `@event:<name>`, or `<workflow>/@event:<name>` for a child workflow's event."""
+    event = collected_event(function)
+    return None if event is None else claim_name(event)

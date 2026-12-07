@@ -7,7 +7,7 @@ edit_uri: edit/main/docs/
 docs_dir: docs
 site_dir: site
 
-# Only these pages are published: index.md, getting-started.md and four folders.
+# Only these pages are published: index.md, getting-started.md and five folders.
 # The rule also applies to the files of the theme, so it lets the assets/ folder in.
 # Each other file under docs/ stays local.
 exclude_docs: |
@@ -17,6 +17,7 @@ exclude_docs: |
   /*/
   !/concepts/
   !/how-to/
+  !/examples/
   !/inside/
   !/reference/
   !/assets/
@@ -89,6 +90,9 @@ nav:
       - Where data goes: concepts/data.md
       - The two sides: concepts/two-sides.md
       - Tasks and routines: concepts/tasks-and-routines.md
+      - Holders: concepts/holders.md
+      - The event collector: concepts/collector.md
+      - Locks: concepts/locks.md
       - Guards: concepts/guards.md
       - Timers and timeouts: concepts/timers.md
       - Context, notes and memory: concepts/context-notes-memory.md
@@ -110,6 +114,10 @@ nav:
       - Embed a control plane: how-to/embed-a-control-plane.md
       - Write a transport: how-to/write-a-transport.md
       - Run replicas: how-to/run-replicas.md
+  - Examples:
+      - Deploys: examples/deploys.md
+      - Render farm: examples/render-farm.md
+      - Expense approval: examples/expense-approval.md
   - How Stateous works inside:
       - The words inside: inside/words.md
       - The event graph: inside/event-graph.md

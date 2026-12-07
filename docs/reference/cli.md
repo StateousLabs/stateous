@@ -2,7 +2,7 @@
 
 This page lists every `stateous` command, its arguments and its options.
 
-Stateous has seven commands: `compile`, `serve`, `migrate`, `init`, `supervise`, `token` and `install`. `init`, `token` and `install` each have commands of their own.
+Stateous has eight commands: `compile`, `serve`, `migrate`, `init`, `supervise`, `token`, `holder` and `install`. `init`, `token`, `holder` and `install` each have commands of their own.
 
 ## For every command
 
@@ -13,7 +13,7 @@ Stateous has seven commands: `compile`, `serve`, `migrate`, `init`, `supervise`,
 | Command | What it does |
 |---|---|
 | `stateous compile FLOW` | Check a workflow, and write its graph file. |
-| `stateous serve GRAPH` | Run the control plane. |
+| `stateous serve GRAPH` or `stateous serve --app MODULE:FUNCTION` | Run the control plane. |
 | `stateous migrate` | Make or update the tables of a database. |
 | `stateous init workflow NAME` | Write a starter workflow's folder, and compile it. |
 | `stateous init supervisor SOURCE FOLDER` | Write a supervisor's folder. |
@@ -24,7 +24,12 @@ Stateous has seven commands: `compile`, `serve`, `migrate`, `init`, `supervise`,
 | `stateous token pause ID` | Pause a token. |
 | `stateous token resume ID` | Resume a token. |
 | `stateous token cancel ID` | Cancel a token. |
+| `stateous token reset-counts ID EVENT [EVENT...]` | Start the count of events again, for guards. |
 | `stateous token purge ID` | Delete a token that ended, and its children, for good. |
+| `stateous holder release --token ID [--at TIME]` | Release the holder of a token's task, now or at a time. |
+| `stateous holder release --holder HOLDER` | Release every task of a holder. |
+| `stateous holder cancel-release ID` | Remove the release that is set for a token. |
+| `stateous holder release-all HOLDER [--label KEY=VALUE ...]` | Release every task of a holder, at the tokens with those labels. |
 | `stateous install skill DIRECTORY` | Write the skill for a coding agent. |
 
 ## Workflows
@@ -74,25 +79,33 @@ stateous init workflow orders
 
 ```text
 stateous serve GRAPH [--db URL] [--listen HOST:PORT] [--supervise FOLDER] [--namespace NAME]
+stateous serve --app MODULE:FUNCTION [--listen HOST:PORT] [--supervise FOLDER]
 ```
 
 It opens the database, makes or updates its tables, then starts the HTTP API and the clock. It prints `serving on http://127.0.0.1:8080 (Ctrl-C stops)` to stderr.
 
 | Argument or option | Meaning |
 |---|---|
-| `GRAPH` | The graph file that `stateous compile` wrote. |
-| `--db URL` | The database. The default is `sqlite:///stateous.db`, in the current folder. For Postgres, give a `postgresql://` URL. |
+| `GRAPH` | The graph file that `stateous compile` wrote. Not with `--app`. |
+| `--db URL` | The database. The default is `sqlite:///stateous.db`, in the current folder. For Postgres, give a `postgresql://` URL. Not with `--app`. |
 | `--listen HOST:PORT` | The address to listen on. The default is `127.0.0.1:8080`. |
 | `--supervise FOLDER` | Also run the supervisor of this folder, in the same process. Use it for development. |
-| `--namespace NAME` | Postgres only: the schema that holds the tables. The default is `stateous`. Each workflow in one database has its own namespace. |
+| `--namespace NAME` | Postgres only: the schema that holds the tables. The default is `stateous`. Each workflow in one database has its own namespace. Not with `--app`. |
+| `--app MODULE:FUNCTION` | Serve the control plane that your function returns, instead of `GRAPH`. See below. |
 
 An address that other computers can reach gives a warning, because the API has no authentication.
+
+With `--app`, your function builds the control plane. It sets the database, the namespace, the graph and the options: `authorize`, `holder_of`, `capacity` and `quiet_after`. `serve` calls `function()` with no arguments. It must return a `ControlPlane`, or a `Serve`. A `Serve(plane, caller=, routes=)` names the caller of each HTTP request, and can serve only the routes of a supervisor. Without a `caller`, every HTTP request reaches the authorizer as `None`, the service. The function name may be dotted, for example `app:obj.make`. `--app` cannot be used with `GRAPH`, `--db` or `--namespace`. `--listen` and `--supervise` work as before. `serve` closes the control plane when it stops.
+
+The module is imported with the current folder first on `sys.path`. So `cd` into its folder and write `--app app:plane`. A module that imports other modules of the folder needs no more setup.
 
 `serve` does not start in these cases. It prints one sentence that tells why.
 
 - Another control plane serves the same database, in the same namespace.
 - The graph has a different structure, and the database has active or paused tokens of the old structure.
 - The graph file, the database URL or the address is not correct, or the port is in use.
+- With `--app`: the reference is not `module:function`, or the module or the function is missing.
+- With `--app`: the import or the function raises an error, or the function returns neither a `ControlPlane` nor a `Serve`.
 
 If another control plane takes the database later, `serve` stops with the exit code 1. Ctrl-C stops it, and it prints `stopped`.
 
@@ -100,6 +113,7 @@ If another control plane takes the database later, `serve` stops with the exit c
 stateous serve sdlc/build/sdlc.json
 stateous serve sdlc/build/sdlc.json --db postgresql://stateous:secret@db.internal:5432/stateous --listen 0.0.0.0:8080
 stateous serve orders/build/orders.json --supervise orders-supervisor
+cd orders && stateous serve --app app:plane
 ```
 
 See [Use Postgres](../how-to/use-postgres.md) for `--db`, and [Change a workflow](../how-to/change-a-workflow.md) for a new structure.
@@ -110,7 +124,7 @@ See [Use Postgres](../how-to/use-postgres.md) for `--db`, and [Change a workflow
 stateous migrate [--db URL] [--namespace NAME] [--notices | --no-notices]
 ```
 
-It makes or updates the tables of a workflow's database, and then stops. Run it in a deploy, before your service starts a `ControlPlane`. It prints one line, for example `migrated sqlite:///stateous.db to 0002; notices off`.
+It makes or updates the tables of a workflow's database, and then stops. Run it in a deploy, before your service starts a `ControlPlane`. It prints one line, for example `migrated sqlite:///stateous.db to 0003; notices off`.
 
 | Argument or option | Meaning |
 |---|---|
@@ -146,7 +160,7 @@ It writes a supervisor's folder. [The files](files.md) tells what each file hold
 - A `flow.py` is compiled in memory. No graph file is written.
 - With a graph file or a `flow.py`, `stateous.yaml` gets `http://127.0.0.1:8080`, the default address of `serve`.
 
-It always writes `contract.py`. It writes a stub only for a state that no file implements. It writes `stateous.yaml` and `pyproject.toml` only when they do not exist. Run it again after each change to the workflow.
+It always writes `contract.py`. It writes a stub only for a state, or a collected event, that no file implements. It writes `stateous.yaml` and `pyproject.toml` only when they do not exist. Run it again after each change to the workflow.
 
 It prints one line for each file: `wrote`, `kept` or `skipped`. For example:
 
@@ -314,6 +328,27 @@ stateous token cancel TICKET-1
 
 You cannot pause, resume or cancel a child token. Steer its top token. See [Steer tokens](../how-to/steer-tokens.md).
 
+### stateous token reset-counts
+
+```text
+stateous token reset-counts ID EVENT [EVENT...] [--key KEY] [--url URL]
+```
+
+It starts the count of each named event again: `count('x')` in a guard then counts only the events `x` accepted after the reset. It prints the token's line. Nothing moves, and the history keeps every earlier event. It works on an active or a paused token, and on a child token.
+
+| Argument or option | Meaning |
+|---|---|
+| `ID` | The token's id. |
+| `EVENT...` | One to 64 different event names: events of the workflow, or Stateous's own, such as `run_limit`. |
+| `--key KEY` | An idempotency key: the same key resets once. |
+| `--url URL` | The control plane's URL. |
+
+```bash
+stateous token reset-counts TICKET-1 failed
+```
+
+An unknown or repeated name is refused, and so is an ended token. See [Start a count again](../concepts/guards.md#start-a-count-again).
+
 ### stateous token purge
 
 ```text
@@ -333,6 +368,72 @@ stateous token purge TICKET-1
 ```
 
 A live token is refused: cancel it first. A child token is refused: purge its top token. See [Purge](../concepts/pause-resume-cancel.md#purge).
+
+## Holders
+
+Each `holder` command sends one request to the control plane. Each one takes `--url`, the control plane's URL. The default is the environment variable `STATEOUS_URL`, else `http://127.0.0.1:8080`.
+
+A release fires `holder_lost` at a token, and the token's current state must have a transition on it. See [Holders](../concepts/holders.md).
+
+### stateous holder release
+
+```text
+stateous holder release --token ID [--at TIME] [--url URL]
+stateous holder release --holder HOLDER [--url URL]
+```
+
+With `--token`, it releases the holder of the token's task, and prints the token's line. With `--at`, the release is set for that time and the token does not move now. A second `--at` replaces the first. With `--holder`, it releases every task of that holder at once, and prints `released`, `skipped` and `refused`, each with its token ids or `none`.
+
+Give exactly one of `--token` and `--holder`. A `--token` that is not found is an error. It never releases a holder of that name.
+
+| Argument or option | Meaning |
+|---|---|
+| `--token ID` | The token whose holder to release. |
+| `--holder HOLDER` | The holder to release from every task. |
+| `--at TIME` | With `--token` only: when to release, in ISO 8601 with a zone, for example `2026-12-07T09:00:00Z`. The default is now. |
+| `--url URL` | The control plane's URL. |
+
+```bash
+stateous holder release --token TICKET-1
+stateous holder release --token TICKET-1 --at 2026-12-07T09:00:00Z
+stateous holder release --holder laptop-7
+```
+
+### stateous holder cancel-release
+
+```text
+stateous holder cancel-release ID [--url URL]
+```
+
+It removes the release that is set for a token, and prints the token's line. With none set, nothing changes.
+
+| Argument or option | Meaning |
+|---|---|
+| `ID` | The token's id. |
+| `--url URL` | The control plane's URL. |
+
+```bash
+stateous holder cancel-release TICKET-1
+```
+
+### stateous holder release-all
+
+```text
+stateous holder release-all HOLDER [--label KEY=VALUE ...] [--url URL]
+```
+
+It releases every task of a holder, at each active or paused token that has the labels. It prints `released`, `skipped` and `refused`. A skipped token has no transition on `holder_lost`. A refused token is one that the authorizer refused. If the authorizer refuses the holder as a whole, the command fails with `forbidden`, and nothing is written.
+
+| Argument or option | Meaning |
+|---|---|
+| `HOLDER` | The holder's id. |
+| `--label KEY=VALUE` | Only tokens with this label. Give it once for each label. |
+| `--url URL` | The control plane's URL. |
+
+```bash
+stateous holder release-all laptop-7
+stateous holder release-all laptop-7 --label team=a
+```
 
 ## Tooling
 

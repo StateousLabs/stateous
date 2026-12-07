@@ -1,15 +1,19 @@
 """The migration runner: the baseline revision and the ones after it, kept in
 `stateous_version`."""
 
+import json
 import shutil
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import Connection, create_engine, inspect, select, text
 from sqlalchemy.exc import OperationalError
 
+from stateous import ControlPlane
 from stateous.control.store import ForeignDatabase, Store, migrations, tables
 from stateous.control.store.migrations import (
     BASELINE,
@@ -19,6 +23,9 @@ from stateous.control.store.migrations import (
     upgrade_from_empty,
 )
 from stateous.control.store.store import open_engine
+from stateous.model.wire import Outcome
+
+from .support import TICKET, sdlc
 
 
 def sqlite_url(path: Path) -> str:
@@ -133,7 +140,7 @@ def insert_a_token(url: str) -> None:
 
 def test_the_baseline_is_the_first_revision_kept_in_its_own_table() -> None:
     assert (BASELINE, VERSION_TABLE) == ("0001", "stateous_version")
-    assert head() == "0002"
+    assert head() == "0003"
 
 
 def test_a_new_database_is_made_at_the_newest_revision(tmp_path: Path) -> None:
@@ -143,7 +150,8 @@ def test_a_new_database_is_made_at_the_newest_revision(tmp_path: Path) -> None:
 
     assert version_of(url) == head()
     assert table_names(url) == [
-        "claims", "control_plane", "ledger", "memory", "notices", "replicas", "start_keys",
+        "claims", "control_plane", "holders", "ledger", "lock_queue", "locks", "memory",
+        "notices", "quiet_marks", "released_holders", "replicas", "start_keys",
         "stateous_version", "tasks", "timers", "token_labels", "tokens",
     ]  # fmt: skip
 
@@ -375,7 +383,7 @@ def test_0002_never_gives_a_deleted_tasks_id_again_and_keeps_the_tasks(tmp_path:
         indexes = connection.execute(text("PRAGMA index_list('tasks')")).all()
     engine.dispose()
 
-    assert version_of(url) == "0002"
+    assert version_of(url) == head()
     assert "AUTOINCREMENT" in sqlite_sql(url, "tasks")
     assert ids == [8]
     assert "tasks_queue" in {row[1] for row in indexes}
@@ -393,7 +401,7 @@ def test_0002_can_be_undone_on_sqlite(tmp_path: Path) -> None:
 
     url = sqlite_url(tmp_path / "down.db")
     engine = create_engine(url)
-    upgrade_from_empty(engine)
+    upgrade_from_empty(engine, revision="0002")
     with engine.begin() as connection:
         command.downgrade(
             migrations._config(migrations.HERE, connection),  # pyright: ignore[reportPrivateUsage]
@@ -403,3 +411,170 @@ def test_0002_can_be_undone_on_sqlite(tmp_path: Path) -> None:
 
     assert version_of(url) == BASELINE
     assert "AUTOINCREMENT" not in sqlite_sql(url, "tasks")
+
+
+def insert_old_task(
+    connection: Connection, token: str, status: str, attempt: int, claimed_by: str | None
+) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO tasks (token, state, visit, status, attempt, claimed_by, queued_at) "
+            "VALUES (:token, 'coding', 1, :status, :attempt, :by, '2026-12-01 09:00:00')"
+        ),
+        {"token": token, "status": status, "attempt": attempt, "by": claimed_by},
+    )
+
+
+def task_rows(url: str) -> dict[str, Any]:
+    engine = create_engine(url)
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT * FROM tasks")).mappings().all()
+        return {row["token"]: dict(row) for row in rows}
+    finally:
+        engine.dispose()
+
+
+NEW_TABLES = {"holders", "quiet_marks", "locks", "lock_queue", "released_holders"}
+
+
+def test_0003_adds_the_columns_and_tables_and_keeps_the_tasks(tmp_path: Path) -> None:
+    url = sqlite_url(tmp_path / "old.db")
+    engine = create_engine(url)
+    upgrade_from_empty(engine, revision="0002")
+    with engine.begin() as connection:
+        insert_old_task(connection, "T-queued", "queued", 2, None)
+        insert_old_task(connection, "T-claimed", "claimed", 2, "w-1")
+        insert_old_task(connection, "T-waiting", "waiting", 1, "w-1")
+        insert_old_task(connection, "T-done", "done", 1, "w-1")
+
+    migrate(engine)
+    engine.dispose()
+
+    rows = task_rows(url)
+    assert version_of(url) == "0003" == head()
+    assert len(rows) == 4
+    assert rows["T-claimed"]["holder"] == rows["T-claimed"]["claimed_by"] == "w-1"
+    assert rows["T-claimed"]["failures"] == 1
+    assert rows["T-waiting"]["failures"] == 0
+    assert rows["T-queued"]["failures"] == 2
+    assert rows["T-queued"]["holder"] is None
+    assert rows["T-done"]["failures"] == 1
+    for row in rows.values():
+        assert row["kind"] == "state"
+        assert row["claimed_at"] is None
+        assert row["reserved_for"] is None
+        assert row["event"] is None
+        assert row["payload"] is None
+    assert set(table_names(url)) >= NEW_TABLES
+    engine = create_engine(url)
+    with engine.connect() as connection:
+        for table in NEW_TABLES:
+            assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+    engine.dispose()
+
+
+def test_0003_copies_a_supervisor_name_that_is_not_a_holder_id_into_holder(
+    tmp_path: Path,
+) -> None:
+    url = sqlite_url(tmp_path / "old.db")
+    engine = create_engine(url)
+    upgrade_from_empty(engine, revision="0002")
+    long_name = "n" * 200
+    with engine.begin() as connection:
+        insert_old_task(connection, "T-1", "claimed", 1, "my laptop")
+        insert_old_task(connection, "T-2", "claimed", 1, long_name)
+
+    migrate(engine)
+    engine.dispose()
+
+    rows = task_rows(url)
+    assert rows["T-1"]["holder"] == "my laptop"
+    assert rows["T-2"]["holder"] == long_name
+
+
+def test_0003_keeps_the_holder_of_a_done_task(tmp_path: Path) -> None:
+    url = sqlite_url(tmp_path / "old.db")
+    engine = create_engine(url)
+    upgrade_from_empty(engine, revision="0002")
+    with engine.begin() as connection:
+        insert_old_task(connection, "T-done", "done", 1, "w-1")
+        insert_old_task(connection, "T-never", "queued", 0, None)
+
+    migrate(engine)
+    engine.dispose()
+
+    rows = task_rows(url)
+    assert rows["T-done"]["holder"] == "w-1"
+    assert rows["T-never"]["holder"] is None
+
+
+def test_0003_cannot_be_downgraded(tmp_path: Path) -> None:
+    from alembic import command
+
+    url = sqlite_url(tmp_path / "up.db")
+    engine = create_engine(url)
+    upgrade_from_empty(engine)
+    with engine.begin() as connection, pytest.raises(NotImplementedError, match="one-way"):
+        command.downgrade(
+            migrations._config(migrations.HERE, connection),  # pyright: ignore[reportPrivateUsage]
+            "0002",
+        )
+    engine.dispose()
+
+    assert set(table_names(url)) >= NEW_TABLES
+    assert version_of(url) == "0003"
+
+
+def test_purging_a_token_removes_its_marks_queue_rows_and_lock_row(tmp_path: Path) -> None:
+    url = sqlite_url(tmp_path / "p.db")
+    store = Store(url)
+    when = datetime(2026, 12, 1, 9, 0, 0)
+    with store.transaction(when) as tx:
+        session = tx._session  # pyright: ignore[reportPrivateUsage]
+        for token in ("T-1", "T-2"):
+            session.add(tables.QuietMark(holder="h", token=token, since=when))
+            session.add(tables.LockWait(scope="", name="n", key=f"k-{token}", token=token, at=when))
+            session.add(tables.Lock(scope="", name="n", key=f"k-{token}", token=token, since=when))
+        tx.purge(["T-1"], family="T-1")
+
+    with store.transaction(when) as tx:
+        session = tx._session  # pyright: ignore[reportPrivateUsage]
+        marks = session.scalars(select(tables.QuietMark.token)).all()
+        waits = session.scalars(select(tables.LockWait.token)).all()
+        locks = session.scalars(select(tables.Lock.token)).all()
+    store.close()
+
+    assert marks == waits == locks == ["T-2"]
+
+
+def test_a_task_claimed_before_0003_is_reported_after_it(tmp_path: Path) -> None:
+    url = sqlite_url(tmp_path / "live.db")
+    engine = create_engine(url)
+    upgrade_from_empty(engine, revision="0002")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO tokens (token, state, status, visit, context, entered_at, labels) "
+                "VALUES ('T-1', 'coding', 'active', 1, :context, '2026-12-01 09:00:00', '{}')"
+            ),
+            {"context": json.dumps(TICKET)},
+        )
+        insert_old_task(connection, "T-1", "claimed", 1, "w-1")
+        connection.execute(
+            text("UPDATE tasks SET lease_until = '2999-01-01 00:00:00' WHERE token = 'T-1'")
+        )
+    engine.dispose()
+
+    with ControlPlane(sdlc(), database=url, migrate=True) as plane:
+        task = task_rows(url)["T-1"]
+        assert task["failures"] == 0 and task["holder"] == "w-1"
+        plane.report(task["id"], Outcome(kind="event", event="done"), supervisor="w-1", attempt=1)
+
+    engine = create_engine(url)
+    with engine.connect() as connection:
+        statuses = connection.execute(text("SELECT state, status FROM tasks ORDER BY id")).all()
+    engine.dispose()
+    assert [tuple(row) for row in statuses] == [("coding", "done"), ("testing", "queued")]
+    with ControlPlane(sdlc(), database=url) as plane:
+        assert plane.get("T-1").state == "testing"

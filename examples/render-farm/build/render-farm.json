@@ -1,0 +1,206 @@
+{
+  "stateous": 1,
+  "workflow": "render-farm",
+  "context": "Job",
+  "states": {
+    "render": {
+      "parallel": [
+        "shard-1",
+        "shard-2"
+      ],
+      "join": "all",
+      "inputs": [
+        "team",
+        "job",
+        "frames"
+      ]
+    }
+  },
+  "events": {},
+  "transitions": [
+    {
+      "from": "__start__",
+      "to": "render"
+    },
+    {
+      "from": "render",
+      "to": "__end__",
+      "on": "joined"
+    }
+  ],
+  "workflows": {
+    "shard-1": {
+      "context": "Shard",
+      "states": {
+        "rendering": {
+          "retries": 1,
+          "emits": [
+            "rendered"
+          ],
+          "on_silence": "wait"
+        },
+        "packaging": {
+          "emits": [
+            "packaged"
+          ],
+          "same_holder_of": "rendering"
+        }
+      },
+      "events": {
+        "rendered": {},
+        "packaged": {},
+        "remind": {
+          "collect": true
+        }
+      },
+      "transitions": [
+        {
+          "from": "__start__",
+          "to": "rendering"
+        },
+        {
+          "from": "rendering",
+          "to": "packaging",
+          "on": "rendered"
+        },
+        {
+          "from": "packaging",
+          "to": "__end__",
+          "on": "packaged"
+        },
+        {
+          "from": "rendering",
+          "to": "rendering",
+          "on": "holder_lost"
+        },
+        {
+          "from": "packaging",
+          "to": "rendering",
+          "on": "holder_lost"
+        }
+      ],
+      "collect": {
+        "holder_quiet": {
+          "retries": 0
+        },
+        "holder_back": {
+          "retries": 0
+        }
+      }
+    },
+    "shard-2": {
+      "context": "Shard",
+      "states": {
+        "rendering": {
+          "retries": 1,
+          "emits": [
+            "rendered"
+          ],
+          "on_silence": "wait"
+        },
+        "packaging": {
+          "emits": [
+            "packaged"
+          ],
+          "same_holder_of": "rendering"
+        }
+      },
+      "events": {
+        "rendered": {},
+        "packaged": {},
+        "remind": {
+          "collect": true
+        }
+      },
+      "transitions": [
+        {
+          "from": "__start__",
+          "to": "rendering"
+        },
+        {
+          "from": "rendering",
+          "to": "packaging",
+          "on": "rendered"
+        },
+        {
+          "from": "packaging",
+          "to": "__end__",
+          "on": "packaged"
+        },
+        {
+          "from": "rendering",
+          "to": "rendering",
+          "on": "holder_lost"
+        },
+        {
+          "from": "packaging",
+          "to": "rendering",
+          "on": "holder_lost"
+        }
+      ],
+      "collect": {
+        "holder_quiet": {
+          "retries": 0
+        },
+        "holder_back": {
+          "retries": 0
+        }
+      }
+    }
+  },
+  "schemas": {
+    "Job": {
+      "properties": {
+        "team": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "frames": {
+          "default": 4,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "team",
+        "job"
+      ],
+      "type": "object"
+    },
+    "Shard": {
+      "properties": {
+        "team": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "frames": {
+          "type": "integer"
+        },
+        "rendered": {
+          "default": 0,
+          "type": "integer"
+        },
+        "package": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "team",
+        "job",
+        "frames"
+      ],
+      "type": "object"
+    }
+  }
+}

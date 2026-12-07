@@ -112,7 +112,7 @@ def test_report_moves_a_task_that_waits_for_the_outside(
     assert grant is not None
     engine.report(grant.task, Outcome(kind="waiting"), supervisor="box-1")
 
-    assert client.report(grant.task, "done")["state"] == "testing"
+    assert client.report(grant.task, "done", supervisor="box-1")["state"] == "testing"
 
 
 def test_report_with_an_attempt_is_refused_for_an_attempt_that_is_over(
@@ -127,11 +127,11 @@ def test_report_with_an_attempt_is_refused_for_an_attempt_that_is_over(
     engine.report(again.task, Outcome(kind="waiting"), supervisor="box-1")
 
     with pytest.raises(Refused) as refused:
-        client.report(again.task, "done", attempt=1)
+        client.report(again.task, "done", supervisor="box-1", attempt=1)
 
     assert (refused.value.status, refused.value.code) == (409, "attempt_over")
     assert client.get("T-1")["state"] == "coding"
-    assert client.report(again.task, "done", attempt=2)["state"] == "testing"
+    assert client.report(again.task, "done", supervisor="box-1", attempt=2)["state"] == "testing"
 
 
 def test_workflow_returns_the_graph(client: Client, sdlc: dict[str, Any]) -> None:

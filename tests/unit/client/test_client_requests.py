@@ -51,9 +51,13 @@ def test_tokens_with_a_parent_sends_the_parent_in_the_query() -> None:
 @pytest.mark.parametrize(
     ("payload", "attempt", "body"),
     [
-        (None, None, {"kind": "event", "event": "done"}),
-        ({"score": 3}, None, {"kind": "event", "event": "done", "payload": {"score": 3}}),
-        (None, 2, {"kind": "event", "event": "done", "attempt": 2}),
+        (None, None, {"kind": "event", "event": "done", "supervisor": "w-1"}),
+        (
+            {"score": 3},
+            None,
+            {"kind": "event", "event": "done", "payload": {"score": 3}, "supervisor": "w-1"},
+        ),
+        (None, 2, {"kind": "event", "event": "done", "attempt": 2, "supervisor": "w-1"}),
     ],
 )
 def test_a_report_sends_the_payload_and_the_attempt_only_when_they_are_given(
@@ -62,10 +66,19 @@ def test_a_report_sends_the_payload_and_the_attempt_only_when_they_are_given(
     seen: list[httpx2.Request] = []
     client = client_for(seen, httpx2.Response(200, json={"token": "T-1"}))
 
-    client.report(7, "done", payload, attempt=attempt)
+    client.report(7, "done", payload, supervisor="w-1", attempt=attempt)
 
     assert seen[0].url.path == "/tasks/7/report"
     assert json.loads(seen[0].content) == body
+
+
+def test_report_sends_the_supervisor() -> None:
+    seen: list[httpx2.Request] = []
+    client = client_for(seen, httpx2.Response(200, json={"token": "T-1"}))
+
+    client.report(7, "done", supervisor="w-1")
+
+    assert json.loads(seen[0].content)["supervisor"] == "w-1"
 
 
 def test_an_answer_that_is_not_an_object_is_refused_with_one_sentence() -> None:

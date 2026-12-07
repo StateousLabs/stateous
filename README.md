@@ -35,6 +35,12 @@ stateous token start ORDER-1 '{"title": "first order"}'     # starts a token
 
 Write the routines in `orders-supervisor/` before you run `supervise`. [`examples/sdlc/`](https://github.com/StateousLabs/stateous/tree/main/examples/sdlc) and [`examples/sdlc-supervisor/`](https://github.com/StateousLabs/stateous/tree/main/examples/sdlc-supervisor) are a larger example.
 
+Three more examples show the 0.7 features. Each has a page in the documentation and a folder in `examples/`:
+
+- [`deploys`](https://github.com/StateousLabs/stateous/tree/main/examples/deploys): locks, run limits, `reset_counts` and an operator who fixes and retries a failed deploy.
+- [`render-farm`](https://github.com/StateousLabs/stateous/tree/main/examples/render-farm): `same_holder_of`, `on_silence`, presence, release, the collector, the authorizer target and a header as the caller.
+- [`expense-approval`](https://github.com/StateousLabs/stateous/tree/main/examples/expense-approval): the event collector, `reset_counts`, the authorizer target, timeouts and purge.
+
 Stateous has no authentication. Keep a control plane that listens on a wider address behind a VPN or a proxy.
 
 ## Documentation

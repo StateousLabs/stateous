@@ -14,11 +14,17 @@ from collections.abc import Iterable, Iterator
 from pydantic import BaseModel, PydanticUserError
 
 from stateous.compiler.exclusive import Where, check
+from stateous.model.holder_loops import holder_lost_fallbacks, holder_lost_loops
+from stateous.model.lock_keys import parse_key
 from stateous.model.workflow import (
     END,
     ERROR,
+    HOLDER_BACK,
+    HOLDER_LOST,
+    HOLDER_QUIET,
     JOINED,
     MAX_TOKEN_ID,
+    RUN_LIMIT,
     START,
     TIMEOUT,
     DefinitionError,
@@ -44,6 +50,7 @@ def validate(flow: Workflow) -> None:
         for child in flows[1:]:
             own = [*_problems(child), *_start_fallback(child)]
             problems += [f"in child workflow {child.name!r}: {problem}" for problem in own]
+        problems += _one_key_per_lock(flows)
         problems += _id_length(flow)
         problems += _model_names(flows)
         problems += _json_schemas(flows)
@@ -91,6 +98,9 @@ def _problems(flow: Workflow) -> Iterable[str]:
     yield from _branch_context_fields(flow)
     yield from _parallel_exits(flow)
     yield from _counted_events(flow)
+    yield from _holder_rules(flow)
+    yield from _run_limits(flow)
+    yield from _lock_keys(flow)
 
 
 def _unreachable(flow: Workflow) -> Iterable[str]:
@@ -226,12 +236,128 @@ def _parallel_exits(flow: Workflow) -> Iterable[str]:
 
 
 def _counted_events(flow: Workflow) -> Iterable[str]:
-    known = set(flow.events) | {TIMEOUT, ERROR, JOINED}
+    known = set(flow.events) | {
+        TIMEOUT,
+        ERROR,
+        JOINED,
+        HOLDER_QUIET,
+        HOLDER_BACK,
+        HOLDER_LOST,
+        RUN_LIMIT,
+    }
     for edge in flow.transitions:
         if edge.when is None:
             continue
         for event in sorted(edge.when.events - known):
             yield f"guard {edge.when.expression!r} counts {event!r}, which is not an event"
+
+
+def _holder_rules(flow: Workflow) -> Iterable[str]:
+    """The checks of `same_holder_of`: every path from START passes the named state, the
+    state can take `holder_lost` with a transition that has no guard, and no
+    `holder_lost` loop runs only through states with `same_holder_of`. A state with
+    `on_silence="wait"` needs that transition too."""
+    needing: list[str] = []
+    for state in flow.states.values():
+        if state.same_holder_of is not None:
+            named = flow.states[state.same_holder_of]
+            path = _path_avoiding(flow, state, named)
+            if path is not None:
+                yield (
+                    f"state {state.name!r}: a path from START reaches it without passing "
+                    f"{named.name!r} (same_holder_of): {path}"
+                )
+        elif state.on_silence != "wait":
+            continue
+        needing.append(state.name)
+    edges = [
+        (edge.source.name, edge.when is not None)
+        for edge in flow.transitions
+        if edge.event.name == HOLDER_LOST
+    ]
+    for name, todo in holder_lost_fallbacks(needing, edges):
+        yield f"state {name!r}: {todo}"
+    yield from _holder_lost_loops(flow)
+
+
+def _run_limits(flow: Workflow) -> Iterable[str]:
+    """A state with a `run_limit` needs a transition on `run_limit`, or the workflow a
+    collector for it."""
+    for state in flow.states.values():
+        if (
+            state.run_limit is not None
+            and RUN_LIMIT not in flow.collected
+            and not _takes(flow, state, RUN_LIMIT)
+        ):
+            yield f"state {state.name!r}: handle {RUN_LIMIT!r} with a transition or a collector"
+
+
+def _lock_keys(flow: Workflow) -> Iterable[str]:
+    """Each `{ctx.<field>}` of a lock key is a string field of the context model. Each
+    `{labels.<key>}` is a literal label key, which the template's parser checks."""
+    for lock in flow.locks.values():
+        for source, name in parse_key(lock.key):
+            if source != "ctx":
+                continue
+            if flow.context is None:
+                yield (
+                    f"lock {lock.name!r} reads ctx.{name}, but the workflow has no context model"
+                )
+                continue
+            model = flow.context.__name__
+            field = flow.context.model_fields.get(name)
+            if field is None:
+                yield f"lock {lock.name!r}: ctx.{name} is not a field of {model}"
+            elif field.annotation is not str:
+                yield f"lock {lock.name!r}: ctx.{name} is not a string field of {model}"
+
+
+def _one_key_per_lock(flows: list[Workflow]) -> Iterable[str]:
+    """One lock name has one key template across the graph file: the main workflow and
+    each child workflow."""
+    first: dict[str, tuple[str, str]] = {}
+    for flow in flows:
+        for lock in flow.locks.values():
+            seen = first.setdefault(lock.name, (lock.key, flow.name))
+            if seen[0] != lock.key:
+                yield (
+                    f"lock {lock.name!r} has the key {seen[0]!r} in {seen[1]!r} and "
+                    f"{lock.key!r} in {flow.name!r}; one lock name has one key"
+                )
+
+
+def _takes(flow: Workflow, state: State, event: str) -> bool:
+    return any(edge.source is state and edge.event.name == event for edge in flow.transitions)
+
+
+def _path_avoiding(flow: Workflow, target: State, named: State) -> str | None:
+    """One path from START to `target` that never enters `named`, as `START -> a -> X`;
+    None when there is none."""
+    seen: set[str] = {START.name}
+    paths: list[tuple[State, list[str]]] = [(START, ["START"])]
+    while paths:
+        current, path = paths.pop(0)
+        for edge in flow.transitions:
+            nxt = edge.target
+            if edge.source is not current or nxt is named or nxt.name in seen:
+                continue
+            if nxt is target:
+                return " -> ".join([*path, target.name])
+            seen.add(nxt.name)
+            if nxt is not END:
+                paths.append((nxt, [*path, nxt.name]))
+    return None
+
+
+def _holder_lost_loops(flow: Workflow) -> Iterable[str]:
+    """The `holder_lost` loop rule (see `holder_loops`)."""
+    order = [name for name, state in flow.states.items() if state.same_holder_of is not None]
+    edges = [
+        (edge.source.name, edge.target.name)
+        for edge in flow.transitions
+        if edge.event.name == HOLDER_LOST
+    ]
+    return holder_lost_loops(order, edges)
 
 
 def _start_fallback(child: Workflow) -> Iterable[str]:

@@ -20,7 +20,7 @@ A guard is an expression in a small language. It is not Python, and nothing runs
 |---|---|
 | `ctx['key']` | A field of the token's context, with the changes of the routine. |
 | `payload.field` | A field of the payload of the event. |
-| `count('event')` | How many times the token accepted this event, this one included. |
+| `count('event')` | How many times the token accepted this event since its last reset, this one included. |
 | `<`, `<=`, `>`, `>=`, `==`, `!=`, `in`, `not in` | Comparisons. |
 | `and`, `or`, `not` | Logic. |
 | `1`, `-2.5`, `'text'`, `true`, `false`, `null`, `[1, 2]` | Numbers, strings, the three names, and lists of these. |
@@ -30,7 +30,7 @@ Some rules of the language:
 - A guard reads the context as `ctx['key']`, never as `ctx.key`. It cannot read `ctx.memory`.
 - On the right of `in` and `not in`, use a list, or a value from `ctx`, `payload` or `count`. A string is not permitted there.
 - A value that is not set reads as `null`. A comparison of `null` with a number is false, not an error.
-- `count('event')` counts the event over the whole life of the token, not for one visit.
+- `count('event')` counts the event over the whole life of the token, not for one visit. A reset starts the count again. See [Start a count again](#start-a-count-again).
 - A guard on a transition from `START` reads only the context. A new token has no event yet, so it has no payload and no count.
 - A guard on `joined` can also use `branches.all(...)` and `branches.any(...)`. See [Parallel and nested work](parallel.md).
 
@@ -67,6 +67,18 @@ flow.transition(testing, END, on=failed, otherwise=True)
 
 The first and second `failed` have a count of 1 and 2, so they go back to `coding`. The third has a count of 3, so the token ends.
 
+### Start a count again
+
+A person or a program can start the count of an event again. After a reset, `count('failed')` counts only the `failed` events accepted after it.
+
+```python
+plane.reset_counts("TICKET-1", ["failed"])
+```
+
+Say the ticket failed twice, and a person fixed the cause. The reset gives the ticket three more tries. Nothing else changes: the token does not move, and its timers and tasks stay.
+
+A reset names events: one to 64 names that differ. A name is an event of the workflow, or one of Stateous's own, such as `run_limit`. An unknown name is refused, and nothing changes. An ended token is refused.
+
 A guard can also read the payload and the context. The `orders` starter ends a token when the review approves it:
 
 ```python
@@ -96,6 +108,7 @@ Change the second guard to `ctx['amount'] <= 100`, or make it the fallback.
 - A guard has no side effects. It reads data, and it changes nothing.
 - A guard reads only fields that its models have. Compile checks each `ctx['key']` against the context model, and each `payload.field` against the payload model.
 - `count('event')` must name an event of the workflow, or `timeout`, `error` or `joined`.
+- A reset of a count never changes the history. The history keeps every event, and only the guard reads the count from the reset.
 - Not guaranteed: that an event finds a transition. With no `otherwise=True`, an event that no guard matches is refused.
 
 ## See also
@@ -103,3 +116,5 @@ Change the second guard to `ctx['amount'] <= 100`, or make it the fallback.
 - [The model](model.md): the words [transition](model.md#transition) and [guard](model.md#guard).
 - [Timers and timeouts](timers.md): guards on the events `timeout` and `error`.
 - [Write a workflow](../how-to/write-a-workflow.md): compile errors for guards that overlap.
+- [Example: deploys](../examples/deploys.md): a count guard, and a reset after a fix.
+- [Example: expense-approval](../examples/expense-approval.md): a reset of the rejection count when a claim is resubmitted.

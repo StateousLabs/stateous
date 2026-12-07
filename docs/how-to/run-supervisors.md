@@ -26,6 +26,8 @@ stateous init supervisor http://cp.internal:8080 sdlc-supervisor
 
 A folder can implement only some of the states. Remove the stubs of the states that a different supervisor serves. The supervisor claims only the tasks of the states that have a routine in its folder.
 
+`init` also writes a stub for each collected event, for example `collect_answer_noted.py`. The supervisor claims the collector tasks of the events that have an `@on_event` handler. It lists them as `@event:<name>`, and `<workflow>/@event:<name>` for a child workflow. See [The event collector](../concepts/collector.md).
+
 ## 3. Set `stateous.yaml`
 
 Edit the file that `init` wrote. For example:
@@ -67,7 +69,8 @@ The supervisor logs to stderr:
 `stateous supervise` does not start in these cases:
 
 - `contract.py` is for a different graph. Run `stateous init supervisor` again.
-- The folder has no routine, or two routines for one state.
+- The folder has no routine, or two routines for one state, or two collectors for one event.
+- The folder has an `@on_event` for an event that `contract.py` does not collect.
 - A file of the folder cannot be imported.
 - Another supervisor runs on the same folder. Two supervisors cannot share one outbox.
 
@@ -82,6 +85,16 @@ Start one supervisor for each folder. The folders can be on different computers,
 - To serve only some states on a computer, keep only their routines in its folder.
 
 For example, `coding` runs on a computer with an agent's login, and `testing` runs on a build server. Each computer has a folder with one routine.
+
+## Know a supervisor's holder
+
+A supervisor holds each task that it claims, under its holder. Its holder is its name, unless the control plane has a `holder_of`.
+
+- Only the holder can report, note or write memory for the task. A second supervisor with the same name is the same holder.
+- With `holder_of=fn`, the control plane calls `fn(caller, supervisor)` for each call. It returns a holder id of up to 128 characters from `[A-Za-z0-9._:-]`.
+- To give supervisors a port with no other routes, use `create_app(plane, routes="tasks")`.
+
+See [Holders](../concepts/holders.md).
 
 ## Run a supervisor in the control plane's process
 

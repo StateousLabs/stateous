@@ -1,5 +1,6 @@
-"""`stateous token ...`: start, fire, show, pause, resume, cancel and purge tokens over the
-control plane's HTTP API (see the docs, How-to guides > Steer tokens). The output is ASCII."""
+"""`stateous token ...`: start, fire, show, pause, resume, cancel, purge and reset the counts
+of tokens over the control plane's HTTP API (see the docs, How-to guides > Steer tokens). The
+output is ASCII."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ MOST_CHILDREN = 1000
 """The most children that `show` lists: the API's largest listing."""
 
 token_app = typer.Typer(
-    help="Act on tokens: start, fire, show, pause, resume, cancel, purge.",
+    help="Act on tokens: start, fire, show, pause, resume, cancel, purge, reset-counts.",
     no_args_is_help=True,
 )
 
@@ -153,6 +154,25 @@ def cancel(token: TokenId, url: Url = DEFAULT_URL) -> None:
     _steered(url, lambda client: client.cancel(token))
 
 
+@token_app.command("reset-counts")
+@reported
+def reset_counts(
+    token: TokenId,
+    events: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="EVENT...", help="The events whose count starts again.", show_default=False
+        ),
+    ],
+    key: Annotated[
+        str | None, typer.Option("--key", help="An idempotency key: the same key resets once.")
+    ] = None,
+    url: Url = DEFAULT_URL,
+) -> None:
+    """Start the count of events again: `count('x')` in a guard counts from now."""
+    _steered(url, lambda client: client.reset_counts(token, events, key=key))
+
+
 @token_app.command("purge")
 @reported
 def purge(token: TokenId, url: Url = DEFAULT_URL) -> None:
@@ -250,7 +270,11 @@ def _what(kind: str, data: dict[str, Any]) -> str:
         case "task_queued":
             return f"task {get('task')} queued for {get('state')}"
         case "task_claimed":
-            return f"{get('supervisor')} took task {get('task')} (attempt {get('attempt')})"
+            who = get("supervisor")
+            holder = data.get("holder")
+            if isinstance(holder, str) and holder != who:
+                who = f"{holder} (supervisor {who})"
+            return f"{who} took task {get('task')} (attempt {get('attempt')})"
         case "task_done":
             return f"task {get('task')} done"
         case "task_failed":
@@ -259,12 +283,42 @@ def _what(kind: str, data: dict[str, Any]) -> str:
             return f"task {get('task')} is tried again (attempt {get('attempt')})"
         case "task_cancelled":
             return f"task {get('task')} cancelled"
+        case "task_silent":
+            return (
+                f"the task went silent: kept for {get('holder')} "
+                f"(attempt {get('attempt')} ended, not failed)"
+            )
+        case "lock_waiting":
+            return (
+                f"waits for the lock {get('lock')} ({get('key')}), place {get('position')} in line"
+            )
+        case "lock_acquired":
+            return f"took the lock {get('lock')} ({get('key')})"
+        case "lock_released":
+            return f"let go of the lock {get('lock')} ({get('key')})"
+        case "counts_reset":
+            names = data.get("events")
+            listed = cast("list[Any]", names) if isinstance(names, list) else ["?"]
+            return "counts reset: " + ", ".join(str(n) for n in listed)
+        case "release_set":
+            return f"release of {get('holder')} set for {_local(get('at'), '%Y-%m-%d %H:%M:%S')}"
+        case "release_cancelled":
+            return f"release of {get('holder')} cancelled"
         case "task_waiting":
             return f"task {get('task')} waits: the work goes on outside"
         case "event_accepted":
             return f"{get('event')} in {_named(get('state'))}{_payload(data.get('payload'))}"
         case "event_rejected":
             return f"{get('event')} refused: {get('reason')}"
+        case "event_collected":
+            return (
+                f"{get('event')} collected in {_named(get('state'))}{_payload(data.get('payload'))}"
+            )
+        case "collect_failed":
+            return (
+                f"the collector of {get('event')} failed (task {get('task')}); "
+                "the token did not move"
+            )
         case "timer_set":
             return f"timer set: {get('event')} at {_local(get('due_at'), '%Y-%m-%d %H:%M:%S')}"
         case "timer_fired":

@@ -90,13 +90,16 @@ class HttpTransport:
             raise Refused("unexpected", "the heartbeat answer has no list of lost tasks")
         return [int(task) for task in cast("list[Any]", lost)]
 
-    async def note(self, task: int, text: str, *, attempt: int) -> None:
+    async def note(self, task: int, text: str, *, attempt: int, supervisor: str) -> None:
         """One line of progress, for that attempt of the task."""
-        await self._call("POST", f"tasks/{task}/note", {"text": text, "attempt": attempt})
+        body = {"text": text, "attempt": attempt, "supervisor": supervisor}
+        await self._call("POST", f"tasks/{task}/note", body)
 
-    async def set_memory(self, task: int, key: str, value: Any, *, attempt: int) -> None:
+    async def set_memory(
+        self, task: int, key: str, value: Any, *, attempt: int, supervisor: str
+    ) -> None:
         """Save one key of the routine's memory. `None` deletes the key."""
-        body = {"key": key, "value": value, "attempt": attempt}
+        body = {"key": key, "value": value, "attempt": attempt, "supervisor": supervisor}
         await self._call("PUT", f"tasks/{task}/memory", body)
 
     async def aclose(self) -> None:

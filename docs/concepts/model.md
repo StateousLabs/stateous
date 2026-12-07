@@ -46,7 +46,7 @@ Two states are Stateous's own. `START` is where each token begins, and `END` is 
 
 What happened in a state, for example `passed` or `failed`. Only an event moves a token. Its name and its payload say why the token moved.
 
-Stateous has three events of its own: `timeout`, `error` and `joined`. Your transitions use them by name. You cannot declare them, and you cannot fire them.
+Stateous has seven events of its own: `timeout`, `error`, `joined`, `holder_quiet`, `holder_back`, `holder_lost` and `run_limit`. Your transitions use them by name. You cannot declare them, and you cannot fire them.
 
 ### transition
 
@@ -70,7 +70,27 @@ The data of one event, for example the numbers of tests that passed and failed. 
 
 ### task
 
-"Do state S for token T". The control plane queues one task each time a token enters a state. A supervisor claims the task and runs its routine.
+"Do state S for token T". The control plane queues one task each time a token enters a state. A supervisor claims the task and runs its routine. A task is **reserved** when only one holder may claim it. See [Holders](holders.md).
+
+### holder
+
+Who holds a task: the supervisor's name, or what your `holder_of` returns. Only the holder can report on the task. See [Holders](holders.md).
+
+### collector
+
+The part of the workflow that takes an event that the token's state has no transition on. It queues a collector task, which does not move the token. See [The event collector](collector.md).
+
+### lock
+
+One token at a time per key, in the states that hold it: `flow.lock(name, key)` and `state(holds=...)`. The other tokens wait in order. See [Locks](locks.md).
+
+### presence
+
+Whether a holder is still there. Its **contact** is the time of its last call. After `quiet_after` with no contact, the token gets `holder_quiet`. When the holder returns, it gets `holder_back`. See [Holders](holders.md#presence-is-the-holder-still-there).
+
+### capacity
+
+A hard limit on how many tasks count at once: `ControlPlane(capacity=fn)` gives a `Limit` for each claim. A claim never takes a task that would pass the `max`. See [Tenancy](tenancy.md#capacity).
 
 ### visit
 
@@ -102,7 +122,7 @@ A condition on a transition, written in `when=`. It reads the context, the paylo
 
 ### timer
 
-An event that the clock fires later, if the token is still in the same state. A state's `timeout=` is a timer too. See [Timers and timeouts](timers.md).
+An event that the clock fires later, if the token is still in the same state. A state's `timeout=` is a timer too. So is a **run limit**: `run_limit=` sets how long one attempt may run, counted from its claim. See [Timers and timeouts](timers.md).
 
 ### attempt
 
@@ -110,7 +130,7 @@ One try of a task. The first claim is attempt 1. When an attempt fails and the s
 
 ### retries
 
-The number of more attempts that a state gives after a failed attempt: `retries=2` gives three attempts in all. After the last failed attempt, the token gets the event `error`.
+The number of failed attempts that a state may retry, counted by failures and not by claims: `retries=2` gives three attempts in all. After the last failed attempt, the token gets the event `error`.
 
 ### note
 

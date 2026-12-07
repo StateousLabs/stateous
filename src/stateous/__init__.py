@@ -15,11 +15,14 @@ from typing import TYPE_CHECKING, Any
 from stateous.client import Client
 from stateous.model.branches import Branch, Branches
 from stateous.model.context import Context
-from stateous.model.contract import OutcomeError, StateRef, on_state
+from stateous.model.contract import OutcomeError, StateRef, on_event, on_state
 from stateous.model.events import Occurrence
 from stateous.model.workflow import END, START, Workflow
 
 if TYPE_CHECKING:
+    from stateous.control.access import Target
+    from stateous.control.api import Serve
+    from stateous.control.capacity import Limit
     from stateous.control.engine import Fired, HistoryEntry, Purged, Token
     from stateous.control.errors import (
         AttemptOver,
@@ -33,6 +36,8 @@ if TYPE_CHECKING:
         InvalidContext,
         InvalidPayload,
         InvalidTokenId,
+        NoHolder,
+        NoHolderLost,
         NoticesOff,
         ScopeConflict,
         TaskNotFound,
@@ -45,6 +50,7 @@ if TYPE_CHECKING:
     from stateous.control.plane import ControlPlane
     from stateous.control.scope import ALL_SCOPES
     from stateous.control.store.errors import DatabaseHeld, ForeignDatabase, SchemaNotReady
+    from stateous.control.views import Holder, LockState, ReleaseAll, TaskRef
     from stateous.supervisor.run import supervise
 
 _LAZY: dict[str, str] = {
@@ -60,6 +66,13 @@ _LAZY: dict[str, str] = {
     "ForeignDatabase": "stateous.control.store.errors",
     "SchemaNotReady": "stateous.control.store.errors",
     "supervise": "stateous.supervisor.run",
+    "Holder": "stateous.control.views",
+    "Limit": "stateous.control.capacity",
+    "Serve": "stateous.control.api",
+    "Target": "stateous.control.access",
+    "TaskRef": "stateous.control.views",
+    "ReleaseAll": "stateous.control.views",
+    "LockState": "stateous.control.views",
     **{
         name: "stateous.control.errors"
         for name in (
@@ -74,6 +87,8 @@ _LAZY: dict[str, str] = {
             "InvalidContext",
             "InvalidPayload",
             "InvalidTokenId",
+            "NoHolder",
+            "NoHolderLost",
             "NoticesOff",
             "ScopeConflict",
             "TaskNotFound",
@@ -121,26 +136,36 @@ __all__ = [
     "GraphConflict",
     "HistoryEntry",
     "HoldLost",
+    "Holder",
     "InvalidArgument",
     "InvalidContext",
     "InvalidPayload",
     "InvalidTokenId",
+    "Limit",
+    "LockState",
+    "NoHolder",
+    "NoHolderLost",
     "Notice",
     "NoticeKind",
     "NoticesOff",
     "Occurrence",
     "OutcomeError",
     "Purged",
+    "ReleaseAll",
     "SchemaNotReady",
     "ScopeConflict",
+    "Serve",
     "StateRef",
+    "Target",
     "TaskNotFound",
     "TaskNotHeld",
+    "TaskRef",
     "Token",
     "TokenLive",
     "TokenNotActive",
     "TokenNotFound",
     "Workflow",
+    "on_event",
     "on_state",
     "supervise",
 ]

@@ -16,13 +16,14 @@ import re
 import types
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Union, cast, get_args, get_origin
+from typing import Any, Literal, Union, cast, get_args, get_origin
 
 from pydantic import BaseModel
 
 from stateous.model.branches import Branches
 from stateous.model.durations import duration_problem
 from stateous.model.guards import Guard, GuardError, parse_guard
+from stateous.model.lock_keys import parse_key
 
 STARTED = "__started__"
 """The event a token leaves START on. The engine fires it as the token starts."""
@@ -37,10 +38,35 @@ JOINED = "joined"
 """Fired on a token in a parallel state when the state's join is met (see the
 docs, Concepts > Parallel and nested work)."""
 
-RESERVED_EVENTS = (TIMEOUT, ERROR, JOINED, STARTED)
+HOLDER_QUIET = "holder_quiet"
+"""Fired when a holder has been silent for longer than its quiet time."""
+
+HOLDER_BACK = "holder_back"
+"""Fired when a quiet holder makes contact again."""
+
+HOLDER_LOST = "holder_lost"
+"""Fired when a holder is released: its tasks will not be done."""
+
+RUN_LIMIT = "run_limit"
+"""Fired when a token has run for longer than its run limit."""
+
+COLLECTABLE = (HOLDER_QUIET, HOLDER_BACK, RUN_LIMIT)
+"""The own events that a state with no transition on them hands to the collector."""
+
+RESERVED_EVENTS = (
+    TIMEOUT,
+    ERROR,
+    JOINED,
+    HOLDER_QUIET,
+    HOLDER_BACK,
+    HOLDER_LOST,
+    RUN_LIMIT,
+    STARTED,
+)
 """Events Stateous fires itself. Transitions use them by name; no one declares them."""
 
 JOINS = ("all", "any")
+SILENCES = ("retry", "wait")
 """How a parallel state joins: when each child has ended, or when the first one has."""
 
 MAX_TOKEN_ID = 128
@@ -66,6 +92,10 @@ class Event:
     """The declaring workflow; None for Stateous's own events."""
     into: str | None = None
     """The context field that keeps the payload when the event is accepted."""
+    collect: bool = False
+    """The collector takes an occurrence that the token's state has no transition on."""
+    retries: int = 0
+    """For a collected event: how many times its collector task is tried again."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -87,6 +117,32 @@ class State:
     """For a parallel state: the context keys that each child starts with."""
     into: str | None = None
     """For a parallel state: the context field that keeps the join's `Branches`."""
+    same_holder_of: str | None = None
+    """The name of a state of the same workflow: the task of this state is reserved for
+    the holder of the token's latest task of that state."""
+    on_silence: str = "retry"
+    """What a lease that ends means: `retry` (a failed attempt) or `wait` (silence: the
+    task is reserved for its holder, and no failure is counted)."""
+    run_limit: str | None = None
+    """How long each attempt may run, counted from its claim (see Concepts > Timers)."""
+    quiet_after: str | None = None
+    """How long a holder may stay silent before the token gets `holder_quiet`. None: the
+    control plane's `quiet_after`."""
+    holds: str | None = None
+    """The name of the lock that a token holds while it is in this state (see the docs,
+    Concepts > Locks)."""
+
+
+@dataclass(frozen=True, eq=False)
+class Lock:
+    """A lock: one token at a time per key; the others wait in order (see the docs,
+    Concepts > Locks)."""
+
+    name: str
+    key: str
+    """The key's template: literal text with `{labels.<key>}` and `{ctx.<field>}` parts."""
+    workflow: str
+    """The declaring workflow's name."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -153,6 +209,10 @@ class Workflow:
         """The declared states, by name, in declaration order."""
         self.events: dict[str, Event] = {}
         """The declared events, by name. Stateous's own events are not among them."""
+        self.collected: dict[str, int] = {}
+        """The Stateous events that have a collector, with its retries."""
+        self.locks: dict[str, Lock] = {}
+        """The declared locks, by name, in declaration order."""
         self.transitions: list[Transition] = []
         """The declared transitions, in declaration order."""
 
@@ -166,6 +226,11 @@ class Workflow:
         join: str = "all",
         inputs: Sequence[str] = (),
         into: str | None = None,
+        same_holder_of: State | None = None,
+        on_silence: Literal["retry", "wait"] = "retry",
+        run_limit: str | None = None,
+        quiet_after: str | None = None,
+        holds: Lock | None = None,
     ) -> State:
         """Add a state to the workflow.
 
@@ -180,8 +245,9 @@ class Workflow:
             timeout: How long a token can stay in the state, for example `"30s"`,
                 `"10m"`, `"6h"` or `"1d"`. Then the token gets the event `timeout`.
                 None: no limit.
-            retries: How many more times a failed task runs. Then the token gets
-                the event `error`. A parallel state has no task, so no retries.
+            retries: How many failed attempts a task may retry; claims are not
+                counted. Then the token gets the event `error`. A parallel state has
+                no task, so no retries.
             parallel: The child workflows of a parallel state. When the join is
                 met, the token gets the event `joined`.
             join: `"all"`: wait until each child ends. `"any"`: continue when the
@@ -190,6 +256,25 @@ class Workflow:
                 must give each field that a child's context requires.
             into: For a parallel state: the context field that keeps the join's
                 `Branches`, so that the routines of later states can read them.
+            same_holder_of: Another state of this workflow, with a routine. The
+                task of this state is reserved for the holder of the token's latest
+                task of that state: only that holder can claim it.
+            on_silence: What a lease that ends means. `"retry"`: a failed attempt,
+                as before. `"wait"`: silence, not a failure. No failure is counted, and
+                the task is reserved for its holder until that holder claims it again.
+                The state then needs a transition on `holder_lost`.
+            run_limit: How long each attempt may run, for example `"60m"`. It counts
+                from the claim of the attempt, not from entering the state, and each
+                claim gets the full time again. Then the token gets the event
+                `run_limit`. None: no limit. A state with a run limit needs a
+                transition on `run_limit`.
+            quiet_after: How long the task's holder may make no contact before the
+                token gets `holder_quiet`, for example `"5m"`. Contact is any claim,
+                heartbeat, report, note or memory call of the holder. None: the control
+                plane's `quiet_after`, 15 minutes by default.
+            holds: A lock of this workflow (`flow.lock`). A token in the state holds the
+                lock for its key, and other tokens with that key wait in order. Moving to
+                another state that holds the same lock keeps it. None: no lock.
 
         Returns:
             The state, to use in transitions.
@@ -198,7 +283,11 @@ class Workflow:
             DefinitionError: The name is not valid, is used, or is Stateous's own.
                 Or the timeout is not a duration, `retries` is not 0 or more, or
                 `parallel`, `join`, `inputs` or `into` breaks a rule of a parallel
-                state.
+                state. Or `same_holder_of` is not another state of this workflow
+                with a routine, or `on_silence` is not `"retry"` or `"wait"`. Or
+                `run_limit` or `quiet_after` is not a duration, or the state is a
+                parallel state. Or `holds` is not a lock of this workflow, or is given
+                on a parallel state.
         """
         if name in (START.name, END.name):
             raise DefinitionError(
@@ -214,6 +303,16 @@ class Workflow:
                 f"state {name!r}: retries must be a whole number, 0 or more, not {retries!r}"
             )
         children = self._children(name, parallel, retries)
+        if quiet_after is not None and (problem := duration_problem(quiet_after)):
+            raise DefinitionError(f"state {name!r}: quiet_after: {problem}")
+        if run_limit is not None:
+            if problem := duration_problem(run_limit):
+                raise DefinitionError(f"state {name!r}: run_limit: {problem}")
+            if children:
+                raise DefinitionError(
+                    f"state {name!r}: run_limit is for a state with a routine; "
+                    "a parallel state has no task"
+                )
         if join not in JOINS:
             raise DefinitionError(f"state {name!r}: join must be 'all' or 'any', not {join!r}")
         keys: object = inputs  # as given: a user can pass anything
@@ -233,6 +332,12 @@ class Workflow:
                     f"state {name!r}: into is for a parallel state; add parallel=[...]"
                 )
             _check_into(f"state {name!r}", self.context, into, Branches)
+        named = self._same_holder_of(name, same_holder_of)
+        held = self._holds(name, holds, children)
+        if on_silence not in SILENCES:
+            raise DefinitionError(
+                f"state {name!r}: on_silence must be 'retry' or 'wait', not {on_silence!r}"
+            )
         declared = State(
             name,
             workflow=self.name,
@@ -242,9 +347,85 @@ class Workflow:
             join=join,
             inputs=tuple(inputs),
             into=into,
+            same_holder_of=named,
+            on_silence=on_silence,
+            run_limit=run_limit,
+            quiet_after=quiet_after,
+            holds=held,
         )
         self.states[name] = declared
         return declared
+
+    def _holds(self, name: str, lock: Lock | None, children: tuple[Workflow, ...]) -> str | None:
+        """The name of the lock that `holds` gives, checked: a lock of this workflow, on
+        a state with a routine."""
+        if lock is None:
+            return None
+        found = cast("object", lock)  # as given: a user can pass anything
+        if not isinstance(found, Lock) or self.locks.get(lock.name) is not lock:
+            raise DefinitionError(
+                f"state {name!r}: holds must name a lock of {self.name!r}, from flow.lock(...)"
+            )
+        if children:
+            raise DefinitionError(
+                f"state {name!r}: holds is for a state with a routine; a parallel state has no task"
+            )
+        return lock.name
+
+    def lock(self, name: str, key: str) -> Lock:
+        """Add a lock: one token at a time per key. A state takes it with `holds=`.
+
+        ```python
+        lane = flow.lock("sprint_branch", key="{labels.sprint}:{ctx.repo}")
+        merging = flow.state("merging", holds=lane)
+        ```
+
+        Args:
+            name: The lock's name, like a state name. One name has one key across
+                the graph file, child workflows included.
+            key: The key's template: literal text with `{labels.<key>}` and
+                `{ctx.<field>}` parts. Each token renders it when it enters a state
+                that holds the lock: 1 to 256 characters. Compile checks that each
+                `ctx` field is a string field of the context model.
+
+        Returns:
+            The lock, for `state(holds=...)`.
+
+        Raises:
+            DefinitionError: The name is not valid or is used, or the key is not a
+                template.
+        """
+        _check_name("lock", name)
+        if name in self.locks:
+            raise DefinitionError(f"lock {name!r} is already declared")
+        given = cast("object", key)  # as given: a user can pass anything
+        if not isinstance(given, str):
+            raise DefinitionError(f"lock {name!r}: the key is a template string, not {key!r}")
+        try:
+            parse_key(key)
+        except ValueError as error:
+            raise DefinitionError(f"lock {name!r}: the key {key!r}: {error}") from None
+        declared = Lock(name, key=key, workflow=self.name)
+        self.locks[name] = declared
+        return declared
+
+    def _same_holder_of(self, name: str, named: State | None) -> str | None:
+        """The name that `same_holder_of` gives, checked: a state of this workflow, with a
+        routine, other than the state `name` itself."""
+        if named is None:
+            return None
+        found = cast("object", named)  # as given: a user can pass anything
+        if (
+            not isinstance(found, State)
+            or self.states.get(named.name) is not named
+            or named.parallel
+            or named.name == name
+        ):
+            raise DefinitionError(
+                f"state {name!r}: same_holder_of must name another state of "
+                f"{self.name!r} with a routine"
+            )
+        return named.name
 
     def _children(
         self, name: str, parallel: Sequence[Workflow], retries: int
@@ -274,20 +455,33 @@ class Workflow:
         return children
 
     def event(
-        self, name: str, *, payload: type[BaseModel] | None = None, into: str | None = None
+        self,
+        name: str,
+        *,
+        payload: type[BaseModel] | None = None,
+        into: str | None = None,
+        collect: bool = False,
+        retries: int = 0,
     ) -> Event:
         """Add an event to the workflow. An event is an outcome: only an event
         moves a token.
 
         Args:
             name: The event's name, unique in the workflow. Do not declare
-                Stateous's own events, `timeout`, `error` and `joined`: a
-                transition uses them by name.
+                Stateous's own events (`timeout`, `error`, `joined`, `holder_quiet`,
+                `holder_back`, `holder_lost` and `run_limit`): a transition uses
+                them by name.
             payload: The Pydantic model of the data that the event carries. None:
                 no data. Guards read it; routines do not.
             into: The context field that keeps the payload when the event is
                 accepted, so that routines can read it. Its type must take the
                 payload model.
+            collect: True to hand an occurrence that the token's state has no
+                transition on to a collector task, which an `@on_event` handler
+                serves. An event that a transition takes is never collected.
+            retries: With `collect=True`: how many times a failed collector task is
+                tried again. After the last attempt the history says
+                `collect_failed`; the token does not move.
 
         Returns:
             The event, to use in transitions.
@@ -295,7 +489,8 @@ class Workflow:
         Raises:
             DefinitionError: The name is not valid, is used, or is Stateous's own.
                 Or the payload is not a Pydantic model class, or `into` is not a
-                context field that takes the payload.
+                context field that takes the payload. Or `retries` is not a whole
+                number of 0 or more, or is given without `collect=True`.
         """
         if name in _RESERVED:
             raise DefinitionError(
@@ -310,9 +505,38 @@ class Workflow:
             if payload is None:
                 raise DefinitionError(f"event {name!r}: into= needs a payload")
             _check_into(f"event {name!r}", self.context, into, payload)
-        declared = Event(name, payload=payload, workflow=self.name, into=into)
+        if retries and not collect:
+            raise DefinitionError(f"event {name!r}: retries needs collect=True")
+        _check_retries(f"event {name!r}", retries)
+        declared = Event(
+            name, payload=payload, workflow=self.name, into=into, collect=collect, retries=retries
+        )
         self.events[name] = declared
         return declared
+
+    def collect(self, name: str, retries: int = 0) -> None:
+        """Hand one of Stateous's own events to a collector task when the token's state
+        has no transition on it at all. An event that a transition takes, or that a
+        state takes but no guard passes, is never collected.
+
+        Args:
+            name: `holder_quiet`, `holder_back` or `run_limit`. One collector each.
+            retries: How many times a failed collector task is tried again.
+
+        Raises:
+            DefinitionError: `name` is another event, it has a collector already, or
+                `retries` is not a whole number of 0 or more.
+        """
+        if name not in COLLECTABLE:
+            allowed = ", ".join(COLLECTABLE)
+            raise DefinitionError(
+                f"collect {name!r}: only Stateous's events {allowed} have a collector; "
+                "declare any other event with collect=True"
+            )
+        if name in self.collected:
+            raise DefinitionError(f"collect: {name!r} already has a collector")
+        _check_retries(f"collect {name!r}", retries)
+        self.collected[name] = retries
 
     def transition(
         self,
@@ -484,6 +708,11 @@ def _check_into(
     if model not in parts or not all(part in (model, type(None)) for part in parts):
         shown = getattr(annotation, "__name__", None) or repr(annotation).replace("typing.", "")
         raise DefinitionError(f"{what}: field {key!r} is a {shown}, not {model.__name__}")
+
+
+def _check_retries(what: str, retries: int) -> None:
+    if type(retries) is not int or retries < 0:
+        raise DefinitionError(f"{what}: retries is a whole number of 0 or more, not {retries!r}")
 
 
 def _check_name(what: str, name: str) -> None:

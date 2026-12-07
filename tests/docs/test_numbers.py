@@ -13,7 +13,9 @@ import pytest
 from stateous.control.api import MAX_BODY, MAX_DEPTH
 from stateous.control.engine import (
     DEFAULT_LEASE,
+    DEFAULT_QUIET_AFTER,
     KEY_LENGTH,
+    MAX_HOLDER,
     MAX_LABEL_VALUE,
     MAX_LABELS,
     MEMORY_KEY_LENGTH,
@@ -31,6 +33,7 @@ from stateous.control.store.store import (
     SQLITE_WAIT,
 )
 from stateous.model.durations import MAX_DURATION_DAYS
+from stateous.model.lock_keys import MAX_LOCK_KEY
 from stateous.model.workflow import MAX_TOKEN_ID
 from stateous.supervisor.folder import DEFAULT_TASKS, MAX_TASKS, FolderConfig
 from stateous.supervisor.retrying import BACKOFF
@@ -54,6 +57,7 @@ def listed(numbers: list[str]) -> str:
 
 
 LEASE = minutes(DEFAULT_LEASE)
+QUIET = minutes(DEFAULT_QUIET_AFTER)
 EARLY = [str(int(delay)) for delay in BACKOFF[:-1]]
 LAST = seconds(BACKOFF[-1])
 MIB = MAX_BODY // 2**20
@@ -79,7 +83,12 @@ SAID: dict[str, list[str]] = {
         f"up to {NOTE_LENGTH} characters",
         f"1 to {MEMORY_KEY_LENGTH} characters",
     ],
-    "concepts/timers.md": [f"The longest is `{MAX_DURATION_DAYS}d`"],
+    "concepts/timers.md": [
+        f"The longest is `{MAX_DURATION_DAYS}d`",
+        f"The plane's default is {QUIET}.",
+    ],
+    "concepts/locks.md": [f"The rendered key is 1 to {MAX_LOCK_KEY} characters"],
+    "concepts/holders.md": [f'It is `"{int(DEFAULT_QUIET_AFTER.total_seconds() // 60)}m"` unless'],
     "how-to/write-a-workflow.md": [f"The longest is `{MAX_DURATION_DAYS}d`"],
     "how-to/run-supervisors.md": [
         f"after {listed(EARLY)} seconds, then every {LAST}",
@@ -98,7 +107,7 @@ SAID: dict[str, list[str]] = {
     ],
     "how-to/steer-tokens.md": [f"from 1 to {KEY_LENGTH} characters"],
     "inside/workflows.md": [
-        f"the {CANDIDATES} oldest queued tasks",
+        f"reads the tasks of these states whose tokens are active, {CANDIDATES} at a time",
         f"sets a lease of {LEASE}",
         f"no heartbeat for {LEASE}",
         f"then {', '.join(EARLY[1:])} and {LAST}",
@@ -126,8 +135,11 @@ SAID: dict[str, list[str]] = {
         f"| The label keys of a scope | {MAX_SCOPE_KEYS} |",
         f"| A supervisor's name | {SUPERVISOR_LENGTH} characters in a claim; "
         f"{NAME_IN_YAML} characters in `stateous.yaml` |",
+        f"| A holder id from `holder_of` | {MAX_HOLDER} characters of `[A-Za-z0-9._:-]`; "
+        f"with no `holder_of`, the holder is the supervisor name, {SUPERVISOR_LENGTH} characters |",
         f"| A note | {NOTE_LENGTH} characters |",
         f"| A memory key | {MEMORY_KEY_LENGTH} characters |",
+        f"| A rendered lock key | {MAX_LOCK_KEY} characters |",
         f"| The routines that one supervisor runs at once | {MAX_TASKS} |",
     ],
 }

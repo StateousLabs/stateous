@@ -32,8 +32,10 @@ orders-supervisor/           the supervisor's folder: on any computer
 | `stateous` | The format of the graph file. It is `1`. |
 | `workflow` | The workflow's name. |
 | `context` | The name of the context model, if the workflow has one. |
-| `states` | Each state, with its `emits`, and its `timeout` and `retries` if they are set. A parallel state has `parallel`, `join` and `inputs`. |
-| `events` | Each event, with the name of its `payload` model if it has one. |
+| `locks` | Only with locks: each lock's name, with its `key` template. |
+| `states` | Each state, with its `emits`, and its `timeout` and `retries` if they are set. A parallel state has `parallel`, `join` and `inputs`. A state that holds a lock has `holds`, the lock's name. |
+| `events` | Each event, with the name of its `payload` model if it has one. An event with a collector has `collect: true`, and `retries` if it is not 0. |
+| `collect` | Only with a collector for one of Stateous's events: `holder_quiet`, `holder_back` or `run_limit`, each with its `retries`. |
 | `transitions` | Each transition: `from`, `to`, `on`, and `when` or `otherwise` for a guard. START is `__start__` and END is `__end__`. |
 | `schemas` | The JSON Schema of each model. |
 | `workflows` | Only with a parallel state: each child workflow, with its own `states`, `events` and `transitions`. |
@@ -70,7 +72,9 @@ The folder is a Python project of its own. `stateous init workflow` writes this 
 
 - the workflow's name and the graph's checksum, as `__workflow__` and `__checksum__`;
 - the context and payload models, as Pydantic classes;
-- the class `events`, with one class for each event and its payload type;
+- the class `events`, with one class for each event and its payload type. A child workflow's events have `workflow = "<child>"`. A Stateous event is there only when the workflow uses it, in a transition or a collector: `holder_quiet`, `holder_back`, `holder_lost` or `run_limit`;
+- the payload models of those Stateous events: `HolderQuiet`, `HolderBack`, `HolderLost` and `RunLimit`, with times as ISO strings;
+- `__collected__`, only when the workflow has a collector: the claim names of its collected events, such as `("@event:answer_noted", "@event:holder_quiet")`;
 - the class `states`, with one `StateRef` for each state and the events that it can emit.
 
 A state of a child workflow is in a class of its own, for example `states.security_review.triage`.
@@ -95,10 +99,11 @@ class states:
 
 ### The stubs
 
-`stateous init supervisor` writes one stub for each state that no file of the folder implements. A parallel state has no stub, because its work is its child workflows. The init never writes over a file that exists.
+`stateous init supervisor` writes one stub for each state that no file of the folder implements. It writes one for each collected event too. A parallel state has no stub, because its work is its child workflows. The init never writes over a file that exists.
 
 - The stub of the state `coding` is `coding.py`.
 - A state of a child workflow gets `<workflow>_<state>.py`.
+- The stub of a collected event `answer_noted` is `collect_answer_noted.py`. In a child workflow it is `collect_<workflow>_<event>.py`.
 - A stub that would hide a Python module gets `<state>_routine.py`. For example, the state `queue` gets `queue_routine.py`.
 - When two states get the same file name, the second stub gets `<name>_2.py`. The line of `init` tells why.
 
@@ -115,6 +120,21 @@ from contract import TicketContext, events, states
 @on_state(states.coding)
 def coding(ctx: TicketContext) -> events.done | events.stuck:
     raise NotImplementedError("do the work of 'coding' here")
+```
+
+A collector stub has an `@on_event` handler. It takes `ctx` and the event's payload, and it raises `NotImplementedError`:
+
+```python
+"""The collector of `answer_noted` in the `ticket` workflow."""
+
+from stateous import on_event
+
+from contract import Answer, TicketContext, events
+
+
+@on_event(events.answer_noted)
+def answer_noted(ctx: TicketContext, payload: Answer) -> None:
+    raise NotImplementedError("do the work of '@event:answer_noted' here")
 ```
 
 ### `stateous.yaml`

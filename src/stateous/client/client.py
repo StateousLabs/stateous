@@ -14,7 +14,8 @@ of the control plane: it speaks only HTTP."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -282,27 +283,141 @@ class Client:
         event: str,
         payload: dict[str, Any] | None = None,
         *,
+        supervisor: str,
         attempt: int | None = None,
     ) -> dict[str, Any]:
         """Report the outcome of a task that waits. Its routine returned None, and
-        the work went on outside.
+        the work went on outside. Only the supervisor that holds the task may report it.
 
         Args:
             task: The task's id: `ctx.task` in the routine.
             event: The event's name.
             payload: The event's payload. None: no payload.
+            supervisor: The name of the supervisor that holds the task.
             attempt: The attempt that the report is for. The control plane refuses
                 the report (409) when the task is on a different attempt.
 
         Returns:
             The token after the event.
         """
-        body: dict[str, Any] = {"kind": "event", "event": event}
+        body: dict[str, Any] = {"kind": "event", "event": event, "supervisor": supervisor}
         if payload is not None:
             body["payload"] = payload
         if attempt is not None:
             body["attempt"] = attempt
         return self._object("POST", f"/tasks/{task}/report", body)
+
+    def holder(self, holder: str) -> dict[str, Any]:
+        """Read what the control plane knows of a holder of tasks.
+
+        Args:
+            holder: The holder's id: the name of its supervisor, or what the
+                control plane's `holder_of` gives.
+
+        Returns:
+            `{"holder": id, "last_contact": time or None, "quiet": bool, "tasks": [...]}`.
+                `last_contact` is ISO 8601 with `Z`, and None for a holder that never
+                made contact. Each task is `{"task", "token", "state", "status",
+                "attempt"}`, with `status` claimed, waiting or reserved.
+
+        Raises:
+            Refused: The caller may not read (403).
+        """
+        return self._object("GET", f"/holders/{_segment(holder)}")
+
+    def lock(self, name: str, key: str) -> dict[str, Any]:
+        """Read who holds a lock key now, and who waits for it.
+
+        Args:
+            name: The lock's name, as `flow.lock` declares it.
+            key: The rendered key, for example `s1:acme/api`.
+
+        Returns:
+            `{"name", "key", "holder_token": id or None, "queue": [token ids]}`, the
+                first in line first. The lock is the one of the caller's scope.
+
+        Raises:
+            Refused: The workflow has no such lock (422, `invalid_argument`), or the
+                caller may not read (403).
+        """
+        return self._object("GET", f"/locks/{_segment(name)}", params=[("key", key)])
+
+    def reset_counts(
+        self, token: str, events: Sequence[str], *, key: str | None = None
+    ) -> dict[str, Any]:
+        """Start the count of each of `events` again: `count('x')` in a guard then counts
+        only the events `x` accepted after this call. Nothing moves.
+
+        Args:
+            token: The token's id. A child token is allowed.
+            events: One to 64 distinct names: events of the workflow, or Stateous's own
+                (`timeout`, `error`, `joined`, `holder_quiet`, `holder_back`,
+                `holder_lost`, `run_limit`).
+            key: An idempotency key, from 1 to 256 characters. The same key resets once.
+
+        Returns:
+            The token. A repeated `key` returns it unchanged.
+
+        Raises:
+            Refused: A name is unknown or repeated, the list is empty or too long
+                (`invalid_argument`), or the token ended (`token_not_active`).
+        """
+        headers = {} if key is None else {"Idempotency-Key": key}
+        path = f"/tokens/{_segment(token)}/counts/reset"
+        return self._object("POST", path, {"events": list(events)}, headers=headers)
+
+    def release_holder(self, token: str, at: datetime | str | None = None) -> dict[str, Any]:
+        """Fire `holder_lost` at a token: its holder is released from the task. With
+        `at`, a timer fires it then, and a second call replaces the timer.
+
+        Args:
+            token: The token's id.
+            at: When to release: a time with a zone (a `datetime`, or ISO 8601 text such
+                as `2026-12-07T09:00:00Z`). None: now.
+
+        Returns:
+            The token.
+
+        Raises:
+            Refused: The token is not active (409, `token_not_active`), has no task
+                with a holder (409, `no_holder`), or its state has no transition on
+                `holder_lost` (409, `no_holder_lost`). Or `at` has no zone or is not a
+                time (422, `invalid_argument`).
+        """
+        stamp = at.isoformat() if isinstance(at, datetime) else at
+        return self._object("POST", f"/tokens/{_segment(token)}/release", {"at": stamp})
+
+    def cancel_release(self, token: str) -> dict[str, Any]:
+        """Remove a token's pending release. With none pending, nothing changes.
+
+        Args:
+            token: The token's id.
+
+        Returns:
+            The token.
+
+        Raises:
+            Refused: The same refusals as `release_holder`.
+        """
+        return self._object("DELETE", f"/tokens/{_segment(token)}/release")
+
+    def release_all(self, holder: str, labels: Mapping[str, str] | None = None) -> dict[str, Any]:
+        """Release a holder from every token that it holds a task of: `holder_lost`
+        with `reason: "revoked"` goes to each. Until the holder claims again, it gets
+        no new reservation on a token with these labels.
+
+        Args:
+            holder: The holder's id.
+            labels: Only tokens with each of these labels. None: all of the caller's
+                scope.
+
+        Returns:
+            `{"released": [...], "skipped": [...], "refused": [...]}`, token ids.
+                `skipped`: the state has no transition on `holder_lost`. `refused`:
+                the authorizer refused the release.
+        """
+        body: dict[str, Any] = {} if labels is None else {"labels": dict(labels)}
+        return self._object("POST", f"/holders/{_segment(holder)}/release-all", body)
 
     def workflow(self) -> dict[str, Any]:
         """Read the graph file that the control plane serves.
@@ -329,8 +444,9 @@ class Client:
         body: dict[str, Any] | None = None,
         *,
         headers: dict[str, str] | None = None,
+        params: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
-        answer = self._call(method, path, body, headers=headers)
+        answer = self._call(method, path, body, headers=headers, params=params)
         if not isinstance(answer, dict):
             raise ClientError(self._not_ours())
         return cast("dict[str, Any]", answer)

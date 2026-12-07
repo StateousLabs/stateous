@@ -1,10 +1,14 @@
 """Whole-graph checks: they run when compiling, and report every problem at once."""
 
+from typing import Any
+
 import pytest
 from pydantic import BaseModel, create_model
 
 from stateous import END, START, Workflow
+from stateous.compiler.compile import compile_workflow
 from stateous.compiler.validate import TOP_ID_ROOM, nested_workflows, validate
+from stateous.model.graph_file import structure
 from stateous.model.workflow import DefinitionError, State
 
 from ...parallel import Review, parallel_workflow, review
@@ -444,3 +448,320 @@ def test_a_branch_guard_may_read_a_field_of_a_childs_context() -> None:
     flow.transition(reviews, reviews, on="joined", otherwise=True)
 
     validate(flow)
+
+
+# ── same_holder_of and holder_lost ────────────────────────────────────────
+
+
+def holder_flow(*, skip: bool = False, lost: bool = True) -> tuple[Workflow, State, State, State]:
+    """work -> review (same_holder_of work); with `skip`, triage -> review skips work."""
+    flow = Workflow("w")
+    triage = flow.state("triage")
+    work = flow.state("work")
+    review_ = flow.state("review", same_holder_of=work)
+    done = flow.event("done")
+    flow.transition(START, triage)
+    flow.transition(triage, review_ if skip else work, on=done)
+    if not skip:
+        flow.transition(work, review_, on=done)
+    flow.transition(review_, END, on=done)
+    if lost:
+        flow.transition(review_, work, on=flow.event("redo"))
+    return flow, work, review_, triage
+
+
+def test_same_holder_of_passes_when_every_path_passes_the_named_state() -> None:
+    flow, work, review_, _ = holder_flow()
+    flow.transition(review_, work, on="holder_lost")
+
+    validate(flow)
+
+
+def test_same_holder_of_is_refused_when_a_path_skips_the_named_state() -> None:
+    flow, work, review_, _ = holder_flow(skip=True)
+    flow.transition(review_, work, on="holder_lost")
+
+    assert (
+        "state 'review': a path from START reaches it without passing 'work' (same_holder_of): "
+        "START -> triage -> review"
+    ) in refused(flow)
+
+
+def test_a_state_with_same_holder_of_needs_a_holder_lost_transition() -> None:
+    flow, *_ = holder_flow()
+
+    assert "state 'review': add a transition on 'holder_lost'" in refused(flow)
+
+
+def test_a_holder_lost_with_only_guards_is_refused_and_one_with_no_guard_is_accepted() -> None:
+    flow, work, review_, _ = holder_flow()
+    flow.transition(review_, work, on="holder_lost", when="count('holder_lost') < 3")
+
+    assert (
+        "state 'review': add a transition on 'holder_lost' with no guard; a guard that "
+        "does not hold would leave the token with a holder that is lost"
+    ) in refused(flow)
+
+    flow.transition(review_, work, on="holder_lost", otherwise=True)
+    validate(flow)
+
+
+def test_on_silence_wait_with_only_a_guarded_holder_lost_is_refused() -> None:
+    flow = Workflow("w")
+    work = flow.state("work", on_silence="wait")
+    flow.transition(START, work)
+    flow.transition(work, END, on=flow.event("done"))
+    flow.transition(work, work, on="holder_lost", when="count('holder_lost') < 3")
+
+    assert "state 'work': add a transition on 'holder_lost' with no guard" in refused(flow)
+
+
+@pytest.mark.parametrize("shape", ["self", "two_states"])
+def test_holder_lost_that_can_loop_through_same_holder_of_states_is_refused(shape: str) -> None:
+    flow = Workflow("w")
+    work = flow.state("work")
+    review_ = flow.state("review", same_holder_of=work)
+    check = flow.state("check", same_holder_of=work)
+    done = flow.event("done")
+    flow.transition(START, work)
+    flow.transition(work, review_, on=done)
+    flow.transition(review_, check, on=done)
+    flow.transition(check, END, on=done)
+    flow.transition(work, work, on="holder_lost")
+    if shape == "self":
+        flow.transition(review_, review_, on="holder_lost")
+        flow.transition(check, work, on="holder_lost")
+        expected = "review -> review"
+    else:
+        flow.transition(review_, check, on="holder_lost")
+        flow.transition(check, review_, on="holder_lost")
+        expected = "review -> check -> review"
+
+    problems = [line.strip() for line in refused(flow).splitlines() if "can loop back" in line]
+    assert problems == [
+        f"- state 'review': its holder_lost transitions can loop back through "
+        f"same_holder_of states: {expected}"
+    ]
+
+
+def test_holder_lost_through_a_state_without_same_holder_of_is_not_a_loop() -> None:
+    flow, work, review_, _ = holder_flow()
+    flow.transition(review_, work, on="holder_lost")
+    flow.transition(work, work, on="holder_lost")
+
+    validate(flow)
+
+
+def test_guards_may_count_the_new_own_events() -> None:
+    from stateous.compiler.compile import compile_workflow
+
+    flow = Workflow("w")
+    work = flow.state("work")
+    done = flow.event("done")
+    flow.transition(START, work)
+    flow.transition(work, END, on=done, when="count('holder_lost') < 1")
+    flow.transition(work, END, on=done, otherwise=True)
+
+    validate(flow)
+    document = compile_workflow(flow)
+    guards = [t.get("when") for t in document["transitions"]]
+    assert "count('holder_lost') < 1" in guards
+
+
+def test_on_silence_wait_needs_a_holder_lost_transition() -> None:
+    flow = Workflow("w")
+    work = flow.state("work", on_silence="wait")
+    flow.transition(START, work)
+    flow.transition(work, END, on=flow.event("done"))
+
+    assert "state 'work': add a transition on 'holder_lost'" in refused(flow)
+
+    flow.transition(work, work, on="holder_lost")
+    validate(flow)
+
+
+# ── run_limit ─────────────────────────────────────────────────────────────
+
+
+def test_run_limit_without_a_transition_is_refused() -> None:
+    flow = Workflow("w")
+    work = flow.state("work", run_limit="60m")
+    flow.transition(START, work)
+    flow.transition(work, END, on=flow.event("done"))
+
+    assert "state 'work': handle 'run_limit' with a transition or a collector" in refused(flow)
+
+    flow.transition(work, END, on="run_limit")
+    validate(flow)
+
+
+def test_run_limit_on_a_parallel_state_is_refused() -> None:
+    child = Workflow("child")
+    step = child.state("step")
+    child.transition(START, step)
+    child.transition(step, END, on=child.event("done"))
+    flow = Workflow("w")
+    with pytest.raises(DefinitionError, match="run_limit is for a state with a routine"):
+        flow.state("fan", parallel=[child], run_limit="1h")
+
+
+def test_run_limit_must_be_a_duration() -> None:
+    with pytest.raises(DefinitionError, match="state 'work': run_limit"):
+        Workflow("w").state("work", run_limit="soon")
+
+
+def test_run_limit_is_operational() -> None:
+    def graph(limit: str | None) -> dict[str, Any]:
+        flow = Workflow("w")
+        work = flow.state("work", run_limit=limit)
+        flow.transition(START, work)
+        flow.transition(work, END, on=flow.event("done"))
+        flow.transition(work, END, on="run_limit")
+        return compile_workflow(flow)
+
+    short, long, none = graph("10m"), graph("2h"), graph(None)
+    assert short != long
+    assert structure(short) == structure(long) == structure(none)
+
+
+def test_quiet_after_is_operational() -> None:
+    def graph(quiet_after: str | None) -> dict[str, Any]:
+        flow = Workflow("w")
+        work = flow.state("work", quiet_after=quiet_after)
+        flow.transition(START, work)
+        flow.transition(work, END, on=flow.event("done"))
+        return compile_workflow(flow)
+
+    short, long, none = graph("5m"), graph("2h"), graph(None)
+    assert short != long
+    assert structure(short) == structure(long) == structure(none)
+
+
+def test_quiet_after_must_be_a_duration() -> None:
+    with pytest.raises(DefinitionError, match="state 'work': quiet_after"):
+        Workflow("w").state("work", quiet_after="soon")
+
+
+def test_a_run_limit_state_is_handled_by_a_collector_too() -> None:
+    flow = Workflow("w")
+    work = flow.state("work", run_limit="60m")
+    flow.transition(START, work)
+    flow.transition(work, END, on=flow.event("done"))
+    assert "handle 'run_limit' with a transition or a collector" in refused(flow)
+
+    flow.collect("run_limit", retries=1)
+
+    validate(flow)
+    document = compile_workflow(flow)
+    assert document["collect"] == {"run_limit": {"retries": 1}}
+
+
+def test_a_collected_event_compiles_with_its_options() -> None:
+    flow = Workflow("w")
+    work = flow.state("work")
+    flow.transition(START, work)
+    flow.transition(work, END, on=flow.event("done"))
+    flow.event("noted", collect=True, retries=2)
+    flow.event("plain")
+
+    document = compile_workflow(flow)
+
+    assert document["events"]["noted"] == {"collect": True, "retries": 2}
+    assert document["events"]["plain"] == {}
+    assert "collect" not in document
+
+
+# ── locks ─────────────────────────────────────────────────────────────────
+
+
+def lane_flow(key: str, context: type[BaseModel] | None = Ticket) -> Workflow:
+    """merging and ci hold the lock `lane` with `key`."""
+    flow = Workflow("w", context=context)
+    lane = flow.lock("lane", key=key)
+    merging = flow.state("merging", holds=lane)
+    ci = flow.state("ci", holds=lane)
+    flow.transition(START, merging)
+    flow.transition(merging, ci, on=flow.event("merged"))
+    flow.transition(ci, END, on=flow.event("green"))
+    return flow
+
+
+def test_a_lock_key_names_a_string_context_field_and_a_literal_label() -> None:
+    document = compile_workflow(lane_flow("{labels.sprint}:{ctx.repo}"))
+
+    assert document["locks"] == {"lane": {"key": "{labels.sprint}:{ctx.repo}"}}
+    assert document["states"]["merging"]["holds"] == "lane"
+    assert document["states"]["ci"]["holds"] == "lane"
+    assert "holds" not in compile_workflow(sdlc_like())["states"]["coding"]
+
+    assert "lock 'lane': ctx.nope is not a field of Ticket" in refused(lane_flow("{ctx.nope}"))
+    assert "lock 'lane': ctx.points is not a string field of Ticket" in refused(
+        lane_flow("{ctx.points}")
+    )
+    assert "lock 'lane': ctx.brief is not a string field of Ticket" in refused(
+        lane_flow("{ctx.brief}")
+    )
+    assert "lock 'lane' reads ctx.repo, but the workflow has no context model" in refused(
+        lane_flow("{ctx.repo}", context=None)
+    )
+    validate(lane_flow("{labels.sprint}", context=None))
+
+
+def sdlc_like() -> Workflow:
+    flow = Workflow("w", context=Ticket)
+    coding = flow.state("coding")
+    flow.transition(START, coding)
+    flow.transition(coding, END, on=flow.event("done"))
+    return flow
+
+
+def test_a_lock_key_template_is_checked_when_declared() -> None:
+    flow = Workflow("w")
+    with pytest.raises(DefinitionError, match="lock 'lane': the key"):
+        flow.lock("lane", key="{repo}")
+    with pytest.raises(DefinitionError, match="lock name 'Lane' is not valid"):
+        flow.lock("Lane", key="x")
+    flow.lock("lane", key="x")
+    with pytest.raises(DefinitionError, match="lock 'lane' is already declared"):
+        flow.lock("lane", key="y")
+
+
+def test_holds_names_a_lock_of_this_workflow_and_not_a_parallel_state() -> None:
+    other = Workflow("other")
+    elsewhere = other.lock("lane", key="x")
+    flow = Workflow("w")
+    with pytest.raises(DefinitionError, match="holds must name a lock of 'w'"):
+        flow.state("merging", holds=elsewhere)
+    lane = flow.lock("lane", key="x")
+    child = Workflow("child")
+    step = child.state("step")
+    child.transition(START, step)
+    child.transition(step, END, on=child.event("done"))
+    with pytest.raises(DefinitionError, match="holds is for a state with a routine"):
+        flow.state("fan", parallel=[child], holds=lane)
+
+
+def test_one_lock_name_has_one_key_across_the_document() -> None:
+    child = Workflow("child", context=Ticket)
+    step = child.state("step", holds=child.lock("lane", key="{ctx.priority}"))
+    child.transition(START, step)
+    child.transition(step, END, on=child.event("done"))
+    flow = Workflow("w", context=Ticket)
+    fan = flow.state("fan", parallel=[child], inputs=["repo"], holds=None)
+    work = flow.state("work", holds=flow.lock("lane", key="{ctx.repo}"))
+    flow.transition(START, work)
+    flow.transition(work, fan, on=flow.event("go"))
+    flow.transition(fan, END, on="joined")
+
+    assert (
+        "lock 'lane' has the key '{ctx.repo}' in 'w' and '{ctx.priority}' in 'child'; "
+        "one lock name has one key" in refused(flow)
+    )
+
+
+def test_a_lock_key_and_holds_of_the_wrong_type_are_refused() -> None:
+    flow = Workflow("w")
+    with pytest.raises(DefinitionError, match="the key is a template string"):
+        flow.lock("lane", key=3)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(DefinitionError, match="holds must name a lock of 'w'"):
+        flow.state("merging", holds="lane")  # pyright: ignore[reportArgumentType]

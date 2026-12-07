@@ -75,8 +75,11 @@ async def slow(ctx: Context) -> events.done:
 
 
 @contextmanager
-def started(args: list[str], log: Path) -> Generator[subprocess.Popen[bytes]]:
-    """`python -m stateous ARGS`, its output in `log`. Killed at the end if it still runs."""
+def started(
+    args: list[str], log: Path, cwd: Path | None = None
+) -> Generator[subprocess.Popen[bytes]]:
+    """`python -m stateous ARGS`, its output in `log`, in the folder `cwd`. Killed at
+    the end if it still runs."""
     flags = 0
     if sys.platform == "win32":
         flags = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -85,6 +88,7 @@ def started(args: list[str], log: Path) -> Generator[subprocess.Popen[bytes]]:
             [sys.executable, "-m", "stateous", *args],
             stdout=out,
             stderr=subprocess.STDOUT,
+            cwd=cwd,
             creationflags=flags,
         )
         try:

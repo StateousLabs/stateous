@@ -80,8 +80,10 @@ async def _claim_and_report(plane: ControlPlane, transport: Transport, url: str)
     plane.start("K-1", {"title": "one"})
     grant = await transport.claim(SUPERVISOR, ["work"])
     assert grant is not None, "a claim got no task, but one was queued"
-    await transport.note(grant.task, "working", attempt=grant.attempt)
-    await transport.set_memory(grant.task, "session", "s-1", attempt=grant.attempt)
+    await transport.note(grant.task, "working", attempt=grant.attempt, supervisor=SUPERVISOR)
+    await transport.set_memory(
+        grant.task, "session", "s-1", attempt=grant.attempt, supervisor=SUPERVISOR
+    )
     outcome = Outcome(kind="event", event="done", attempt=grant.attempt)
     await transport.report(grant.task, outcome, supervisor=SUPERVISOR)
     assert plane.get("K-1").status == "completed", "the report did not move the token"
@@ -141,7 +143,7 @@ async def _note_keeps_its_attempt(plane: ControlPlane, transport: Transport, url
     second = await transport.claim(SUPERVISOR, ["work"])
     assert second is not None, "no second attempt"
     try:
-        await transport.note(first.task, "late", attempt=first.attempt)
+        await transport.note(first.task, "late", attempt=first.attempt, supervisor=SUPERVISOR)
     except Refused as refused:
         assert refused.code == "attempt_over", f"the code is {refused.code!r}"
     else:

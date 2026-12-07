@@ -143,3 +143,59 @@ def test_the_starter_and_its_supervisor_folder_pass_strict_pyright(tmp_path: Pat
     assert (supervisor / "contract.py").is_file()
     assert pyright_errors(supervisor) == []
     assert pyright_errors(tmp_path / "orders") == []
+
+
+COLLECTING = """\
+from pydantic import BaseModel
+
+from stateous import END, START, Workflow
+
+
+class Ticket(BaseModel):
+    repo: str
+
+
+class Answer(BaseModel):
+    text: str
+
+
+flow = Workflow("ticket", context=Ticket)
+review = flow.state("review")
+flow.transition(START, review)
+flow.transition(review, END, on=flow.event("approved"))
+flow.event("answer_noted", payload=Answer, collect=True)
+flow.collect("holder_quiet")
+"""
+
+
+def test_init_supervisor_writes_a_stub_per_collected_event(tmp_path: Path) -> None:
+    (tmp_path / "flow.py").write_text(COLLECTING, encoding="utf-8")
+
+    result = runner.invoke(app, ["init", "supervisor", "flow.py", "ticket-supervisor"])
+
+    assert result.exit_code == 0, result.output
+    folder = tmp_path / "ticket-supervisor"
+    assert sorted(p.name for p in folder.glob("*.py")) == [
+        "collect_answer_noted.py",
+        "collect_holder_quiet.py",
+        "contract.py",
+        "review.py",
+    ]
+    stub = (folder / "collect_answer_noted.py").read_text(encoding="utf-8")
+    assert "@on_event(events.answer_noted)" in stub
+    assert "def answer_noted(ctx: TicketContext, payload: Answer) -> None:" in stub
+    assert f"wrote    {Path('ticket-supervisor') / 'collect_answer_noted.py'}" in result.output
+    assert pyright_errors(folder) == []
+
+
+def test_init_supervisor_again_keeps_the_collector_the_user_wrote(tmp_path: Path) -> None:
+    (tmp_path / "flow.py").write_text(COLLECTING, encoding="utf-8")
+    runner.invoke(app, ["init", "supervisor", "flow.py", "ticket-supervisor"])
+    mine = tmp_path / "ticket-supervisor" / "my_keeper.py"
+    (tmp_path / "ticket-supervisor" / "collect_answer_noted.py").rename(mine)
+
+    result = runner.invoke(app, ["init", "supervisor", "flow.py", "ticket-supervisor"])
+
+    assert result.exit_code == 0, result.output
+    assert "kept     the routine of '@event:answer_noted'" in result.output
+    assert not (tmp_path / "ticket-supervisor" / "collect_answer_noted.py").exists()

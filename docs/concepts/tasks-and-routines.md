@@ -15,7 +15,7 @@ A task is the unit of work that crosses from the control plane to a supervisor. 
 A task goes through these steps:
 
 1. **Queue.** When a token enters a state, the control plane queues one task for it, in the same transaction.
-2. **Claim.** A supervisor asks for a task of the states that it serves. The control plane gives it the oldest queued task of an active token. The task is now claimed, and its attempt number goes up by 1.
+2. **Claim.** A supervisor asks for a task of the states that it serves. The control plane gives it a task of an active token: first a task reserved for its holder, then the oldest queued task. The task is now claimed, and its attempt number goes up by 1.
 3. **Lease.** A claimed task has a lease of 2 minutes. While the lease runs, no other supervisor can get the task.
 4. **Heartbeat.** While the routine runs, the supervisor sends a heartbeat every 30 seconds. One heartbeat names all of its running tasks, and it renews their leases.
 5. **Report.** The routine returns, and the supervisor reports the outcome. An event moves the token, and the task is done.
@@ -25,23 +25,33 @@ The supervisor reports the **outcome** of the task. An outcome is one of three k
 | Outcome | When | What the control plane does |
 |---|---|---|
 | an event | The routine returned an event. | It checks the event, and moves the token. The task is `done`. |
-| waiting | The routine returned `None`. | The task waits. Someone outside reports its event later. |
+| waiting | The routine returned `None`. | The task waits. The supervisor that holds it reports its event later. |
 | failed | The routine raised an exception, or its outcome is not valid. See [Write a routine](../how-to/write-a-routine.md#5-fail-on-purpose). | It counts a failed attempt. |
 
-A failed attempt is not the end. When the state has retries left, the task is queued again, and the next claim is the next attempt. `retries=2` on a state gives three attempts in all. After the last failed attempt, the token gets the event `error`. If no transition takes `error`, the token fails.
+A failed attempt is not the end. When the state has retries left, the task is queued again, and the next claim is the next attempt. `retries=` counts failed attempts, not claims. `retries=2` on a state gives three attempts in all. After the last failed attempt, the token gets the event `error`. If no transition takes `error`, the token fails.
 
-An ended lease also counts as a failed attempt. This occurs when a supervisor stops and sends no more heartbeats.
+A collector task is a task of its own kind. It is claimed as `@event:<name>`, and it reports `done`. See [The event collector](collector.md).
+
+An ended lease also counts as a failed attempt. This occurs when a supervisor stops and sends no more heartbeats. A state with `on_silence="wait"` is the exception: its ended lease is silence, and the task becomes `reserved` for its holder. See [Holders](holders.md#silence-is-not-a-failure).
 
 These are the statuses of a task:
 
 ```mermaid
 stateDiagram-v2
     [*] --> queued: the token enters the state
+    [*] --> reserved: the state has same_holder_of
+    [*] --> lock_wait: the state holds a lock that another token has
+    lock_wait --> queued: the lock is granted
+    lock_wait --> reserved: the lock is granted, the state has same_holder_of
+    lock_wait --> cancelled: the token leaves the state
+    reserved --> claimed: its holder claims it
+    reserved --> cancelled: the token leaves the state
     queued --> claimed: a supervisor claims it
     claimed --> done: report of an event
     claimed --> waiting: the routine returns None
-    waiting --> done: report of an event from outside
+    waiting --> done: report of an event by its supervisor
     claimed --> queued: the attempt fails, retries are left
+    claimed --> reserved: the lease ends, on_silence is wait
     claimed --> failed: the attempt fails, no retries are left
     queued --> cancelled: the token leaves the state
     claimed --> cancelled: the token leaves on another event
@@ -51,9 +61,11 @@ stateDiagram-v2
     cancelled --> [*]
 ```
 
-A failed attempt can also start from `waiting`, when the report from outside is a failure. A task is also cancelled when the token is cancelled.
+A task in `lock_wait` waits for a lock that another token holds. No supervisor can claim it, and it has no holder. The grant of the lock makes it `queued`, or `reserved`. See [Locks](locks.md).
 
-An event from outside can move the token while its task is claimed or waiting. When the state emits that event, the task is `done`. When it does not, for example `timeout`, the task is `cancelled`.
+A failed attempt can also start from `waiting`, when the supervisor reports a failure. A task is also cancelled when the token is cancelled.
+
+An event fired on the token can move it while its task is claimed or waiting. When the state emits that event, the task is `done`. When it does not, for example `timeout`, the task is `cancelled`.
 
 This is one task, from claim to report:
 
@@ -131,6 +143,7 @@ build-box-2 took task 1 (attempt 2)
 - [The model](model.md): the words [task](model.md#task), [routine](model.md#routine), [lease](../inside/words.md#lease) and [attempt](model.md#attempt).
 - [The two sides](two-sides.md): what crosses the network.
 - [Timers and timeouts](timers.md): a state's `timeout=` covers all attempts.
+- [The event collector](collector.md): tasks for events that move no token.
 - [Context, notes and memory](context-notes-memory.md): every field of `ctx`.
 - [Reliability](reliability.md): leases, the outbox, and what happens when a supervisor stops.
 - [Write a routine](../how-to/write-a-routine.md): mark a routine, return an event, and fail.

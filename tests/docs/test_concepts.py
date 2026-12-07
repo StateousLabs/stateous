@@ -29,6 +29,11 @@ WORDS = [
     "context",
     "payload",
     "task",
+    "holder",
+    "presence",
+    "capacity",
+    "collector",
+    "lock",
     "routine",
     "supervisor",
     "control plane",
@@ -57,6 +62,9 @@ INSIDE_WORDS = [
     "idempotency key",
     "held event",
     "purge",
+    "reservation",
+    "lock queue",
+    "capacity lock",
 ]
 """The words of how Stateous works inside. `inside/words.md` defines each one."""
 
@@ -94,7 +102,8 @@ FACTS: dict[str, list[str]] = {
         "START",
         "END",
         "otherwise=True",
-        "three events of its own: `timeout`, `error` and `joined`",
+        "seven events of its own: `timeout`, `error`, `joined`, "
+        "`holder_quiet`, `holder_back`, `holder_lost` and `run_limit`",
         "```mermaid",
         "inside/words.md",
     ],
@@ -127,6 +136,47 @@ FACTS: dict[str, list[str]] = {
         "retries=",
         "`error`",
         "```mermaid",
+    ],
+    "concepts/holders.md": [
+        "holder_of",
+        "holder_for",
+        "`task_not_held`",
+        "[A-Za-z0-9._:-]",
+        'routes="tasks"',
+        "`task_claimed`",
+        "`holder_quiet`",
+        "`holder_back`",
+        "quiet_after",
+    ],
+    "concepts/collector.md": [
+        "collect=True",
+        "flow.collect(",
+        "`event_collected`",
+        "`collect_failed`",
+        "@event:",
+        "`done`",
+        '`kind: "collect"`',
+        "no transition on it at all",
+        "`event_not_allowed`",
+        "`event_dropped`",
+        "handle 'run_limit' with a transition or a collector",
+    ],
+    "concepts/locks.md": [
+        "flow.lock(",
+        "holds=",
+        "`lock_wait`",
+        "`lock_waiting`",
+        "`lock_acquired`",
+        "`lock_released`",
+        "1 to 256 characters",
+        "`invalid_context`",
+        "the key changed from 'a' to 'b' while held",
+        "before the releasing call returns",
+        "The clock grants a free lock that still has waiters",
+        "A paused token keeps its lock",
+        "`GET /locks/{name}?key=...`",
+        "`LockState`",
+        "Position 0",
     ],
     "concepts/guards.md": [
         "when=",
@@ -220,7 +270,7 @@ NOT_SAID: dict[str, list[str]] = {
     "concepts/context-notes-memory.md": ["`.payload`"],
 }
 """Old sentences that are no longer true."""
-EXAMPLE_FILE = re.compile(r"\A# (sdlc[\w-]*/\w+\.py)\b")
+EXAMPLE_FILE = re.compile(r"\A# ((?:sdlc|deploys|render-farm|expense-approval)[\w-]*/\w+\.py)\b")
 PYTHON = re.compile(r"```python\n(.*?)```", re.DOTALL)
 FOR_THE_SUPERVISOR = {"writes", "schedules"}
 """Methods of `Context` that the supervisor calls, not a routine."""

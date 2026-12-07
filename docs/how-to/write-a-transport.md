@@ -34,7 +34,7 @@ def over_queue(request: Request) -> CallingTransport:
     return CallingTransport(send, where="the jobs queue")
 ```
 
-Raise `NotReached` when no reply comes. The supervisor then sends the call again, with the same request id.
+Send the `supervisor` argument of `report`, `note` and `set_memory` in the call. The control plane refuses a call without it. Raise `NotReached` when no reply comes. The supervisor then sends the call again, with the same request id.
 
 ## 2. Write the control plane's side
 
@@ -56,7 +56,7 @@ async def reply_to(plane: ControlPlane, message: str) -> str:
     return json.dumps(reply.to_json())
 ```
 
-`answer` does not wait for work. To wake supervisors, use `plane.on_task_ready(callback)`: it tells you each state that has a task ready.
+`answer` does not wait for work. To wake supervisors, use `plane.on_task_ready(callback)`: it tells you each state that has a task ready. A task can be reserved for one holder: use `on_task_ready(callback, reserved=True)` to get its holder as a third argument. See [Transports](../concepts/transports.md).
 
 ## 3. Prove it with the test kit
 

@@ -45,13 +45,17 @@ def compile_workflow(flow: Workflow) -> dict[str, Any]:
 
 
 def _body(flow: Workflow, names: dict[type[BaseModel], str]) -> dict[str, Any]:
-    """One workflow: its context, states, events and transitions."""
+    """One workflow: its context, locks, states, events and transitions."""
     body: dict[str, Any] = {}
     if flow.context is not None:
         body["context"] = names[flow.context]
+    if flow.locks:
+        body["locks"] = {lock.name: {"key": lock.key} for lock in flow.locks.values()}
     body["states"] = {state.name: _state(flow, state) for state in flow.states.values()}
     body["events"] = {event.name: _event(event, names) for event in flow.events.values()}
     body["transitions"] = [_transition(edge) for edge in flow.transitions]
+    if flow.collected:
+        body["collect"] = {name: {"retries": n} for name, n in flow.collected.items()}
     return body
 
 
@@ -61,6 +65,10 @@ def _event(event: Event, names: dict[type[BaseModel], str]) -> dict[str, Any]:
         out["payload"] = names[event.payload]
     if event.into is not None:
         out["into"] = event.into
+    if event.collect:
+        out["collect"] = True
+        if event.retries:
+            out["retries"] = event.retries
     return out
 
 
@@ -79,6 +87,16 @@ def _state(flow: Workflow, state: State) -> dict[str, Any]:
             out["into"] = state.into
     else:
         out["emits"] = _emits(flow, state)
+    if state.same_holder_of is not None:
+        out["same_holder_of"] = state.same_holder_of
+    if state.on_silence == "wait":
+        out["on_silence"] = "wait"
+    if state.run_limit is not None:
+        out["run_limit"] = state.run_limit
+    if state.quiet_after is not None:
+        out["quiet_after"] = state.quiet_after
+    if state.holds is not None:
+        out["holds"] = state.holds
     return out
 
 

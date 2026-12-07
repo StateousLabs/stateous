@@ -16,6 +16,7 @@ from typing import Annotated, Any, TextIO, cast
 import typer
 
 from stateous.cli.errors import exit_with
+from stateous.cli.holders import holder_app
 from stateous.cli.tokens import token_app
 
 DEFAULT_DB = "sqlite:///stateous.db"
@@ -81,13 +82,32 @@ def _write_graph(target: Path, document: dict[str, Any]) -> None:
 @app.command()
 def serve(
     graph: Annotated[
-        Path,
-        typer.Argument(help="The graph file that `stateous compile` wrote.", show_default=False),
-    ],
-    db: Annotated[str, typer.Option("--db", help="The database URL.")] = DEFAULT_DB,
+        Path | None,
+        typer.Argument(
+            help="The graph file that `stateous compile` wrote. Not with --app.",
+            show_default=False,
+        ),
+    ] = None,
+    db: Annotated[
+        str | None,
+        typer.Option(
+            "--db",
+            help=f"The database URL. Default: {DEFAULT_DB}. Not with --app.",
+            show_default=False,
+        ),
+    ] = None,
     listen: Annotated[
         str, typer.Option("--listen", help="HOST:PORT to listen on.")
     ] = DEFAULT_LISTEN,
+    app_reference: Annotated[
+        str | None,
+        typer.Option(
+            "--app",
+            help="module:function. The function returns the ControlPlane to serve. "
+            "Instead of GRAPH, --db and --namespace.",
+            show_default=False,
+        ),
+    ] = None,
     supervise_folder: Annotated[
         Path | None,
         typer.Option(
@@ -103,7 +123,7 @@ def serve(
     """Run the control plane: the HTTP API and the clock, over one database."""
     from stateous.cli import running
 
-    running.serve(graph, db, listen, supervise_folder, namespace)
+    running.serve(graph, db, listen, supervise_folder, namespace, app_reference)
 
 
 @app.command()
@@ -206,27 +226,32 @@ def init_supervisor(
 ) -> None:
     """Write a supervisor's folder, from a control plane, a graph file or a flow.py.
 
-    It writes contract.py, a stub for each state with a routine (of each workflow),
-    stateous.yaml and pyproject.toml. Run it again to update contract.py. With a
-    graph file or a flow.py, stateous.yaml gets http://127.0.0.1:8080."""
+    It writes contract.py, a stub for each state with a routine (of each workflow) and
+    for each collected event, stateous.yaml and pyproject.toml. Run it again to update
+    contract.py. With a graph file or a flow.py, stateous.yaml gets http://127.0.0.1:8080."""
     from stateous.cli.project_file import write_pyproject
     from stateous.compiler.codegen import (
         CodegenError,
+        collector_names,
+        generate_collector_stub,
         generate_contract,
         generate_stub,
         routine_states,
     )
+    from stateous.model.contract import EVENT_PREFIX
     from stateous.supervisor.folder import write_folder
 
     checkout = _checkout(stateous_path)
     url, document = _workflow_of(source)
 
     def stub(state: str) -> str:
+        if EVENT_PREFIX in state:
+            return generate_collector_stub(document, state)
         return generate_stub(document, state)
 
     try:
         contract = generate_contract(document)
-        states = routine_states(document)
+        states = [*routine_states(document), *collector_names(document)]
     except CodegenError as error:
         exit_with(f"cannot write a contract for the workflow of {source}: {error}")
     try:
@@ -304,6 +329,7 @@ def supervise(
 
 
 app.add_typer(token_app, name="token")
+app.add_typer(holder_app, name="holder")
 
 install_app = typer.Typer(help="Add tooling for Stateous to your computer.", no_args_is_help=True)
 

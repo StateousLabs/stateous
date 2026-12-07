@@ -7,7 +7,7 @@ are checked against the JSON Schemas in the document.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator, ValidationError
 
 from stateous.model.graph_file import checksum, structure
 from stateous.model.guards import Guard, parse_guard
+from stateous.model.lock_keys import KeyPart, parse_key
 
 START = "__start__"
 END = "__end__"
@@ -24,9 +25,18 @@ TIMEOUT = "timeout"
 ERROR = "error"
 JOINED = "joined"
 """Fired on a token in a parallel state when the state's join is met."""
-OWN_EVENTS = frozenset({STARTED, TIMEOUT, ERROR, JOINED})
+HOLDER_QUIET = "holder_quiet"
+HOLDER_BACK = "holder_back"
+HOLDER_LOST = "holder_lost"
+RUN_LIMIT = "run_limit"
+COLLECTABLE = (HOLDER_QUIET, HOLDER_BACK, RUN_LIMIT)
+"""The own events that go to the collector when the state has no transition on them."""
+OWN_EVENTS = frozenset(
+    {STARTED, TIMEOUT, ERROR, JOINED, HOLDER_QUIET, HOLDER_BACK, HOLDER_LOST, RUN_LIMIT}
+)
 """Stateous's own events. Only the engine fires them. Transitions name `timeout`,
-`error` and `joined`; no one outside may fire them."""
+`error`, `joined`, `holder_quiet`, `holder_back`, `holder_lost` and `run_limit`; no one
+outside may fire them."""
 
 
 @dataclass(frozen=True)
@@ -41,6 +51,24 @@ class StateSpec:
     inputs: tuple[str, ...] = ()
     into: str | None = None
     """A parallel state's context field for the join's branches."""
+    same_holder_of: str | None = None
+    """The state whose latest holder this state's task is reserved for."""
+    on_silence: str = "retry"
+    """`wait`: a lease that ends is silence, not a failed attempt."""
+    run_limit: str | None = None
+    """How long each attempt may run, from its claim."""
+    quiet_after: str | None = None
+    """How long a holder may stay silent before `holder_quiet`; None: the plane's."""
+    holds: str | None = None
+    """The lock that a token holds in this state, by name; None: no lock."""
+
+
+@dataclass(frozen=True)
+class LockSpec:
+    """A lock of the workflow: its name and its key's template, parsed."""
+
+    name: str
+    parts: tuple[KeyPart, ...]
 
 
 @dataclass(frozen=True)
@@ -66,6 +94,11 @@ class Graph:
         self._schemas: dict[str, Any] = document.get("schemas", {})
         self._context: str | None = body.get("context")
         self._events: dict[str, dict[str, Any]] = body["events"]
+        self._collect: dict[str, dict[str, Any]] = body.get("collect", {})
+        self._locks = {
+            name: LockSpec(name, parse_key(spec["key"]))
+            for name, spec in cast("dict[str, dict[str, Any]]", body.get("locks", {})).items()
+        }
         self._states = {
             name: _state(name, spec)
             for name, spec in cast("dict[str, dict[str, Any]]", body["states"]).items()
@@ -91,9 +124,33 @@ class Graph:
     def state(self, name: str) -> StateSpec:
         return self._states[name]
 
+    @property
+    def states(self) -> Mapping[str, StateSpec]:
+        """The workflow's states, by name."""
+        return self._states
+
+    def lock(self, name: str) -> LockSpec:
+        """The workflow's lock `name`; `KeyError` when it has none of that name."""
+        return self._locks[name]
+
+    @property
+    def locks(self) -> Mapping[str, LockSpec]:
+        """The workflow's locks, by name."""
+        return self._locks
+
     def declares(self, event: str) -> bool:
         """Whether the workflow declares `event`. Stateous's own events are not declared."""
         return event in self._events
+
+    def collects(self, event: str) -> bool:
+        """Whether the workflow has a collector for `event`: a declared event with
+        `collect`, or one of Stateous's `COLLECTABLE` events that `flow.collect` names."""
+        return event in self._collect or bool(self._events.get(event, {}).get("collect"))
+
+    def collect_retries(self, event: str) -> int:
+        """How many times a failed collector task of `event` is tried again."""
+        found = self._collect.get(event) or self._events.get(event, {})
+        return int(found.get("retries", 0))
 
     def candidates(self, state: str, event: str) -> list[TransitionSpec]:
         """The transitions an event can take from a state, in declaration order."""
@@ -158,6 +215,11 @@ def _state(name: str, spec: dict[str, Any]) -> StateSpec:
         join=spec.get("join", "all"),
         inputs=tuple(spec.get("inputs", ())),
         into=spec.get("into"),
+        same_holder_of=spec.get("same_holder_of"),
+        on_silence=spec.get("on_silence", "retry"),
+        run_limit=spec.get("run_limit"),
+        quiet_after=spec.get("quiet_after"),
+        holds=spec.get("holds"),
     )
 
 

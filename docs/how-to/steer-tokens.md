@@ -79,7 +79,7 @@ context:
 23:43:51  #14  completed
 ```
 
-Here, `done` came from outside, so no supervisor took task 1. The history shows it as `cancelled`. A token that ended keeps its last state in the first line.
+Here, `done` was fired on the token, so no supervisor took task 1. The history shows it as `cancelled`. A token that ended keeps its last state in the first line.
 
 ## 4. Pause, resume or cancel
 
@@ -95,7 +95,23 @@ stateous token cancel TICKET-1
 
 You cannot pause, resume or cancel a child token of a parallel state. Steer its parent. See [Parallel and nested work](../concepts/parallel.md).
 
-## 5. Purge a token that ended
+## 5. Start the count of an event again
+
+```bash
+stateous token reset-counts TICKET-1 failed
+```
+
+It prints the token's line, `TICKET-1: coding, active`. From now on, `count('failed')` in a guard counts only the `failed` events accepted after the reset. The history keeps the earlier events.
+
+- Name one or more events after the id, up to 64. A name is an event of the workflow, or one of Stateous's own, such as `run_limit`.
+- It works on an active or a paused token, at once. A paused token does not hold it. A child token is allowed.
+- Nothing moves: no transition, no timer and no task changes. The history records `counts reset: failed`.
+- An unknown or repeated name is refused with `invalid_argument`. An ended token is refused with `token_not_active`.
+- With `--key KEY`, a second call with the same key changes nothing.
+
+See [Start a count again](../concepts/guards.md#start-a-count-again).
+
+## 6. Purge a token that ended
 
 ```bash
 stateous token cancel TICKET-1
@@ -141,6 +157,7 @@ with Client("http://cp.internal:8080") as c:
     c.pause("TICKET-1")
     c.resume("TICKET-1")
     c.cancel("TICKET-1")
+    c.reset_counts("TICKET-1", ["failed"], key="fixed-2")  # the token
     c.purge("TICKET-1")  # {"token": "TICKET-1", "purged": 1}
 ```
 
@@ -154,14 +171,16 @@ The client raises these errors, from `stateous.client`:
 
 ## Report the outcome of a waiting task
 
-A routine that returns `None` leaves its task waiting. The work goes on outside, for example in CI. When it ends, report the event with the task's id:
+A routine that returns `None` leaves its task waiting. The work goes on outside, for example in CI. When it ends, report the event with the task's id and the name of the supervisor that holds the task:
 
 ```python
 from stateous import Client
 
 with Client("http://cp.internal:8080") as c:
-    c.report(7, "passed", {"passed": 12, "failed": 0}, attempt=1)
+    c.report(7, "passed", {"passed": 12, "failed": 0}, supervisor="build-box-1", attempt=1)
 ```
+
+Only that supervisor can report the task. Another name is refused with `task_not_held` (409). The name is the one in the history line "took task".
 
 With `attempt=N`, the control plane refuses the report (409) when the task is not on attempt N. The task's id is `ctx.task` in the routine, and it is in the history.
 

@@ -37,10 +37,22 @@ def test_answer_claims_and_reports_a_task(plane: ControlPlane) -> None:
 
     grant = TaskGrant.from_json(claim(plane))
     beat = answer(plane, Call("heartbeat", {"supervisor": "box-1", "tasks": [grant.task, 99]}))
-    note = answer(plane, Call("note", {"task": grant.task, "text": "started", "attempt": 1}))
+    note = answer(
+        plane,
+        Call("note", {"task": grant.task, "text": "started", "attempt": 1, "supervisor": "box-1"}),
+    )
     memory = answer(
         plane,
-        Call("set_memory", {"task": grant.task, "key": "session", "value": "s", "attempt": 1}),
+        Call(
+            "set_memory",
+            {
+                "task": grant.task,
+                "key": "session",
+                "value": "s",
+                "attempt": 1,
+                "supervisor": "box-1",
+            },
+        ),
     )
     outcome = Outcome(kind="event", event="stuck", attempt=1).to_json()
     report = answer(
@@ -81,11 +93,20 @@ def test_answer_keeps_the_code_of_a_refusal(plane: ControlPlane) -> None:
             "invalid_argument",
         ),
         (Call("report", {"task": "one", "outcome": {"kind": "waiting"}}), "invalid_body"),
-        (Call("report", {"task": 1, "outcome": {"kind": "exploded"}}), "invalid_body"),
+        (
+            Call("report", {"task": 1, "outcome": {"kind": "exploded"}, "supervisor": "box-1"}),
+            "invalid_body",
+        ),
         (Call("heartbeat", {"supervisor": "b", "tasks": [0]}), "invalid_body"),
-        (Call("note", {"task": 1, "text": "", "attempt": 1}), "invalid_payload"),
-        (Call("set_memory", {"task": 1, "key": "k", "attempt": 1}), "invalid_body"),
-        (Call("note", {"task": 2**63, "text": "x"}), "task_not_found"),
+        (
+            Call("note", {"task": 1, "text": "", "attempt": 1, "supervisor": "box-1"}),
+            "invalid_payload",
+        ),
+        (
+            Call("set_memory", {"task": 1, "key": "k", "attempt": 1, "supervisor": "box-1"}),
+            "invalid_body",
+        ),
+        (Call("note", {"task": 2**63, "text": "x", "supervisor": "box-1"}), "task_not_found"),
     ],
 )
 def test_a_bad_argument_is_refused_with_its_code(
@@ -152,3 +173,20 @@ def test_a_call_too_large_or_too_deep_is_bad_request(plane: ControlPlane) -> Non
     for call in (large, nested):
         reply = answer(plane, call)
         assert (reply.ok, reply.code) == (False, "bad_request"), reply
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        Call("report", {"task": 1, "outcome": {"kind": "event", "event": "done"}}),
+        Call("note", {"task": 1, "text": "x", "attempt": 1}),
+        Call("set_memory", {"task": 1, "key": "k", "value": 1, "attempt": 1}),
+    ],
+)
+def test_a_report_note_or_memory_call_without_supervisor_is_invalid_body(
+    plane: ControlPlane, call: Call
+) -> None:
+    for args in (call.args, {**call.args, "supervisor": None}):
+        reply = answer(plane, Call(call.name, args))
+
+        assert (reply.ok, reply.code) == (False, "invalid_body"), reply

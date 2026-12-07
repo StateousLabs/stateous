@@ -73,7 +73,7 @@ from stateous.supervisor.outbox import (
     OutboxWriteError,
     outbox_path,
 )
-from stateous.supervisor.registry import Registry, Routine
+from stateous.supervisor.registry import Registry, Routine, where_of
 from stateous.supervisor.retrying import GaveUp
 from stateous.transport import CONFLICT_CODES, Refused
 
@@ -129,7 +129,13 @@ class Api(Protocol):
     ) -> list[int]: ...
 
     async def note(
-        self, task: int, text: str, *, attempt: int, stop: asyncio.Event | None = None
+        self,
+        task: int,
+        text: str,
+        *,
+        attempt: int,
+        supervisor: str,
+        stop: asyncio.Event | None = None,
     ) -> None: ...
 
     async def set_memory(
@@ -139,6 +145,7 @@ class Api(Protocol):
         value: Any,
         *,
         attempt: int,
+        supervisor: str,
         stop: asyncio.Event | None = None,
     ) -> None: ...
 
@@ -520,6 +527,8 @@ class Supervisor:
                 self._idle.set()
 
     async def _call(self, grant: TaskGrant, sends: _Sends) -> Outcome:
+        if grant.kind == "collect":
+            return await self._collect(grant, sends)
         routine = self.registry.routines.get(grant.state)
         state = self.registry.states.get(grant.state)
         if routine is None or state is None:
@@ -533,6 +542,28 @@ class Supervisor:
             else:
                 value = await _in_thread(routine, ctx)
             return outcome_of(state, value, ctx)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as error:  # also SystemExit and KeyboardInterrupt
+            return Outcome(kind="failed", error=f"{type(error).__name__}: {error}")
+
+    async def _collect(self, grant: TaskGrant, sends: _Sends) -> Outcome:
+        """Run the collector of a collector task with `ctx` and the event's payload."""
+        handler = self.registry.collectors.get(grant.state)
+        event = self.registry.events.get(grant.state)
+        if handler is None or event is None:
+            return Outcome(
+                kind="failed", error=f"this supervisor has no routine for {grant.state!r}"
+            )
+        try:
+            model = event.payload_model()
+            payload = None if model is None else model.model_validate(grant.payload)
+            ctx = Context[Any](grant, save_memory=sends.memory, note=sends.note)
+            if inspect.iscoroutinefunction(handler):
+                value = await handler(ctx, payload)
+            else:
+                value = await _in_thread(handler, ctx, payload)
+            return collector_outcome(value, ctx, event)
         except asyncio.CancelledError:
             raise
         except BaseException as error:  # also SystemExit and KeyboardInterrupt
@@ -565,12 +596,21 @@ class Supervisor:
             if message.kind == "memory":
                 key, value = message.body["key"], message.body["value"]
                 await self.api.set_memory(
-                    message.task, key, value, attempt=message.attempt, stop=self._stopping
+                    message.task,
+                    key,
+                    value,
+                    attempt=message.attempt,
+                    supervisor=self.name,
+                    stop=self._stopping,
                 )
             else:
                 text = message.body["text"]
                 await self.api.note(
-                    message.task, text, attempt=message.attempt, stop=self._stopping
+                    message.task,
+                    text,
+                    attempt=message.attempt,
+                    supervisor=self.name,
+                    stop=self._stopping,
                 )
         except GaveUp:
             log.warning(
@@ -706,9 +746,26 @@ def outcome_of(state: StateRef[Any], value: object, ctx: Context[Any]) -> Outcom
     )
 
 
-async def _in_thread(routine: Routine, ctx: Context[Any]) -> Any:
+def collector_outcome(
+    value: object, ctx: Context[Any], event: type[Occurrence[Any]] | None = None
+) -> Outcome:
+    """The report for what a collector returned. A collector returns None, and its
+    report is `done` with the context writes and the timers. Anything else is a
+    failed attempt: a collector cannot move the token, so it cannot return an event.
+    `event` names the collector in the failure."""
+    if value is None:
+        return Outcome(kind="done", context=ctx.writes(), schedules=tuple(ctx.schedules()))
+    shown = repr(value.name if isinstance(value, Occurrence) else value)
+    if len(shown) > 100:
+        shown = shown[:97] + "..."
+    who = "the collector" if event is None else f"the collector of {event.name!r}"
+    return Outcome(kind="failed", error=f"{who} returned {shown}; a collector returns None")
+
+
+async def _in_thread(routine: Routine, ctx: Context[Any], *arguments: object) -> Any:
     """Call a def routine in a daemon thread, and wait for its result. When the
-    waiting task is cancelled, the thread runs on and its result is dropped."""
+    waiting task is cancelled, the thread runs on and its result is dropped. The
+    routine gets `ctx` and the `arguments`."""
     loop = asyncio.get_running_loop()
     result: asyncio.Future[Any] = loop.create_future()
 
@@ -723,7 +780,7 @@ async def _in_thread(routine: Routine, ctx: Context[Any]) -> Any:
     def work() -> None:
         outcome: tuple[Any, Exception | None]
         try:
-            outcome = (routine(ctx), None)
+            outcome = (routine(ctx, *arguments), None)
         except Exception as error:
             outcome = (None, error)
         except BaseException as error:
@@ -802,6 +859,14 @@ async def _checked(
         raise SupervisorError(
             f"{folder.path} has no routine: mark a function with @on_state(states.<state>)"
         )
+    for claim, handler in registry.collectors.items():
+        if claim not in folder.collected:
+            raise SupervisorError(
+                f"{folder.path / CONTRACT} does not collect {claim!r}, which "
+                f"{where_of(handler)} handles with @on_event: remove the handler, "
+                "or declare the event with collect=True and run "
+                f"`stateous init supervisor {api.where} {folder.path}` again"
+            )
     name = folder.config.supervisor_name()
     log.info("%s serves %s; the control plane is %s", name, ", ".join(registry.served), api.where)
     return Supervisor(

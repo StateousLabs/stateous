@@ -354,3 +354,71 @@ def test_only_the_calls_of_on_state_with_a_state_are_counted(tmp_path: Path) -> 
     )
 
     assert implemented_states(tmp_path) == {"good"}
+
+
+# ── collectors ──────────────────────────────────────────────────────────────
+
+
+def test_the_collected_claim_names_are_read_from_the_contract(tmp_path: Path) -> None:
+    contract = CONTRACT_TEXT + '__collected__ = ("@event:answer_noted", "a/@event:noted")\n'
+
+    loaded = load_folder(folder_with(tmp_path, "url: http://127.0.0.1:8080\n", contract))
+
+    assert loaded.collected == ("@event:answer_noted", "a/@event:noted")
+
+
+def test_a_contract_without_collected_collects_nothing(tmp_path: Path) -> None:
+    loaded = load_folder(folder_with(tmp_path, "url: http://127.0.0.1:8080\n"))
+
+    assert loaded.collected == ()
+
+
+def test_a_collector_stub_is_named_collect_event_or_collect_workflow_event() -> None:
+    assert stub_name("@event:answer_noted") == "collect_answer_noted.py"
+    assert stub_name("security-review/@event:answer-noted") == (
+        "collect_security_review_answer_noted.py"
+    )
+
+
+def test_implemented_states_also_finds_collectors(tmp_path: Path) -> None:
+    (tmp_path / "keep.py").write_text(
+        "from contract import events\nfrom stateous import on_event\n\n\n"
+        "@on_event(events.answer_noted)\ndef keep(ctx, payload): ...\n\n\n"
+        "@on_event(events.security.holder_back)\ndef back(ctx, payload): ...\n\n\n"
+        "@on_event(events.nothing)\ndef x(ctx, payload): ...\n\n\n"
+        "@on_event(other.thing)\ndef y(ctx, payload): ...\n",
+        encoding="utf-8",
+    )
+
+    assert implemented_states(tmp_path) == {
+        "@event:answer_noted",
+        "security.@event:holder_back",
+        "@event:nothing",
+    }
+
+
+def test_init_writes_a_stub_for_a_collector_and_keeps_one_that_exists(tmp_path: Path) -> None:
+    folder = tmp_path / "w"
+
+    def collector_stub(claim: str) -> str:
+        name = claim.removeprefix("@event:")
+        return f"@on_event(events.{name})\ndef {name}(ctx, payload): ...\n"
+
+    lines = write_folder(
+        folder,
+        url="http://127.0.0.1:8080",
+        contract=CONTRACT_TEXT,
+        states=["coding", "@event:answer_noted"],
+        stub=lambda claim: collector_stub(claim) if claim.startswith("@event:") else stub(claim),
+    )
+    again = write_folder(
+        folder,
+        url="http://127.0.0.1:8080",
+        contract=CONTRACT_TEXT,
+        states=["coding", "@event:answer_noted"],
+        stub=lambda claim: "overwritten",
+    )
+
+    assert (folder / "collect_answer_noted.py").read_text(encoding="utf-8").startswith("@on_event")
+    assert f"wrote    {folder / 'collect_answer_noted.py'}" in lines
+    assert "kept     the routine of '@event:answer_noted'" in again

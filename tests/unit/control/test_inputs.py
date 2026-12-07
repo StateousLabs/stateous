@@ -15,6 +15,8 @@ from stateous.control.engine import (
     InvalidContext,
     InvalidPayload,
     InvalidTokenId,
+    NoHolder,
+    NoHolderLost,
     TaskNotFound,
     TaskNotHeld,
     TokenLive,
@@ -43,6 +45,8 @@ def test_every_engine_error_is_an_engine_error_and_keeps_its_base() -> None:
         AttemptOver: TaskNotHeld,
         InvalidArgument: ValueError,
         ChildToken: ValueError,
+        NoHolder: ValueError,
+        NoHolderLost: ValueError,
     }
     for error, base in expected.items():
         assert issubclass(error, ControlPlaneError), error
@@ -69,7 +73,7 @@ def test_the_test_above_names_every_error_of_the_engine() -> None:
     assert errors == {
         TokenNotFound, TaskNotFound, InvalidContext, InvalidPayload, InvalidTokenId,
         EventNotAllowed, TokenNotActive, TokenLive, TaskNotHeld, AttemptOver, InvalidArgument,
-        ChildToken,
+        ChildToken, NoHolder, NoHolderLost,
     }  # fmt: skip
 
 

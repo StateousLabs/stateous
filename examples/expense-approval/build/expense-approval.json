@@ -1,0 +1,153 @@
+{
+  "stateous": 1,
+  "workflow": "expense-approval",
+  "context": "Claim",
+  "states": {
+    "manager_review": {
+      "timeout": "7d",
+      "emits": [
+        "approved",
+        "rejected"
+      ]
+    },
+    "finance_review": {
+      "timeout": "7d",
+      "emits": [
+        "paid",
+        "rejected"
+      ]
+    },
+    "revising": {
+      "emits": [
+        "resubmitted"
+      ]
+    }
+  },
+  "events": {
+    "approved": {},
+    "rejected": {},
+    "paid": {},
+    "resubmitted": {},
+    "comment_added": {
+      "payload": "Comment",
+      "collect": true
+    },
+    "remind": {
+      "payload": "Reminder",
+      "collect": true
+    }
+  },
+  "transitions": [
+    {
+      "from": "__start__",
+      "to": "manager_review"
+    },
+    {
+      "from": "manager_review",
+      "to": "finance_review",
+      "on": "approved"
+    },
+    {
+      "from": "finance_review",
+      "to": "__end__",
+      "on": "paid"
+    },
+    {
+      "from": "manager_review",
+      "to": "revising",
+      "on": "rejected",
+      "when": "count('rejected') < 3"
+    },
+    {
+      "from": "manager_review",
+      "to": "__end__",
+      "on": "rejected",
+      "otherwise": true
+    },
+    {
+      "from": "manager_review",
+      "to": "revising",
+      "on": "timeout"
+    },
+    {
+      "from": "finance_review",
+      "to": "revising",
+      "on": "rejected",
+      "when": "count('rejected') < 3"
+    },
+    {
+      "from": "finance_review",
+      "to": "__end__",
+      "on": "rejected",
+      "otherwise": true
+    },
+    {
+      "from": "finance_review",
+      "to": "revising",
+      "on": "timeout"
+    },
+    {
+      "from": "revising",
+      "to": "manager_review",
+      "on": "resubmitted"
+    }
+  ],
+  "schemas": {
+    "Claim": {
+      "properties": {
+        "employee": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "integer"
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "review_task": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "employee",
+        "amount"
+      ],
+      "type": "object"
+    },
+    "Comment": {
+      "properties": {
+        "by": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "by",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Reminder": {
+      "properties": {
+        "task": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "type": "object"
+    }
+  }
+}

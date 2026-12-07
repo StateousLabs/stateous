@@ -34,7 +34,7 @@ With notices on, a change also writes its [notice](notices.md) in the same trans
 
 ### Leases and attempts
 
-An ended lease counts as a failed attempt. The history tells why, for example `task 2 failed: build-box-1 stopped answering: no heartbeat for 2 minutes`. The task then runs again if it has retries left. If not, the token gets the event `error`.
+An ended lease counts as a failed attempt, unless the state has `on_silence="wait"`. Then the lease end is silence: no failure is counted, and the task is reserved for its holder. See [Holders](holders.md). In the default case, the history tells why, for example `task 2 failed: build-box-1 stopped answering: no heartbeat for 2 minutes`. The task then runs again if it has retries left. If not, the token gets the event `error`.
 
 A report for an attempt that is over is refused with 409 and the code `attempt_over`. So a late report of an old attempt cannot land on a new attempt.
 

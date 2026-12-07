@@ -16,10 +16,10 @@ import socket
 import threading
 import time
 import uuid
-from collections.abc import Callable, Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import psycopg
 import psycopg.sql
@@ -27,6 +27,7 @@ from sqlalchemy import (
     ColumnElement,
     Connection,
     and_,
+    case,
     create_engine,
     delete,
     event,
@@ -40,10 +41,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from stateous.control.scope import public_id
+from stateous.control.capacity import Limit, capacity_lock_name
+from stateous.control.scope import digest_of, public_id
 from stateous.control.store import tables
 from stateous.control.store.errors import DatabaseHeld, SchemaNotReady
 from stateous.control.store.migrations import head, is_current
@@ -78,12 +80,20 @@ about a minute, and a statement on it fails and does not wait for ever."""
 TOKEN_LOCK = "token:"
 """The start of each token's advisory-lock key: `token:<id in lower case>`."""
 
+LOCK_KEY_LOCK = "lock:"
+"""The start of the advisory-lock key of a lock key: `lock:<scope>/<name>/<key>`."""
+
 NOTICE_LOCK = "notice:"
 """The start of the advisory-lock key of a family's notices: `notice:<top token id in
 lower case>`."""
 
+EVENT_CLAIM = "@event:"
+"""A collector task is claimed by `@event:<name>` (`<workflow>/@event:<name>` in a child
+workflow), where a state task is claimed by the state's name."""
+
 CANDIDATES = 20
-"""How many queued tasks one claim looks at."""
+"""The size of a page of candidates that one claim reads. A claim reads the next page
+while no task of the page is taken, until it takes one or no candidate is left."""
 
 SERVING_LOCK = "@stateous/serve"
 """The Postgres advisory-lock key of the serving hold. A token's key always starts
@@ -96,7 +106,7 @@ may take it."""
 RENEW_EVERY = timedelta(seconds=10)
 """`keep_serving` writes `since` again when it is older than this."""
 
-ReadyCallback = Callable[[str, Mapping[str, str]], None]
+ReadyCallback = Callable[[str, Mapping[str, str], str | None], None]
 """Called with a state, as a claim names it, and the labels of the task's token."""
 
 DEFAULT_NAMESPACE = "stateous"
@@ -226,6 +236,11 @@ def _no_implicit_transactions(dbapi_connection: Any, _record: Any) -> None:
 
 def _begin(connection: Connection) -> None:
     connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def has_labels(labels: Mapping[str, Any], wanted: Mapping[str, Any]) -> bool:
+    """Whether `labels` has every pair of `wanted`."""
+    return all(labels.get(key) == value for key, value in wanted.items())
 
 
 def utc(moment: datetime) -> datetime:
@@ -533,10 +548,12 @@ class Store:
                     row = tx.token(str(data["token"]))
                     labels = {} if row is None else dict(row.labels)
             found = {str(key): str(value) for key, value in dict(labels).items()}
+            reserved_for = data.get("reserved_for")
+            reserved_for = None if reserved_for is None else str(reserved_for)
         except (ValueError, KeyError, TypeError, AttributeError):
             log.warning("a task-ready notice that cannot be read was skipped")
             return
-        self._ready(state, found)
+        self._ready(state, found, reserved_for)
 
     def _take_shared(self) -> bool:
         """Replicas: hold the serving lock in shared mode for life, on a connection set
@@ -631,13 +648,13 @@ class Store:
             )
             yield tx
         # Committed: say which states have a task that can be claimed now.
-        for state, labels in tx.readied:
-            self._ready(state, labels)
+        for state, labels, reserved_for in tx.readied:
+            self._ready(state, labels, reserved_for)
 
-    def _ready(self, state: str, labels: Mapping[str, str]) -> None:
+    def _ready(self, state: str, labels: Mapping[str, str], reserved_for: str | None) -> None:
         for callback in list(self._on_ready):
             try:
-                callback(state, labels)
+                callback(state, labels, reserved_for)
             except Exception as error:  # a hook must not fail the change
                 log.error(
                     "a task-ready callback failed (%s)",
@@ -645,8 +662,9 @@ class Store:
                 )
 
     def on_ready(self, callback: ReadyCallback) -> Callable[[], None]:
-        """Call `callback(state, labels)` after each commit that makes a task of
-        `state` claimable. Returns the function that removes the callback."""
+        """Call `callback(state, labels, reserved_for)` after each commit that makes a
+        task of `state` claimable; `reserved_for` is the holder that only may claim it,
+        or None for an open task. Returns the function that removes the callback."""
         self._on_ready.append(callback)
 
         def remove() -> None:
@@ -677,6 +695,19 @@ class Transaction:
     deliverer holds (`SKIP LOCKED`), so it never waits for a deliverer either. SQLite
     takes one writer at a time and needs no locks.
 
+    A lock of a workflow (`flow.lock`) has a lock of its own for each key
+    (`lock_key_lock`): its row and its queue change only under it. A transaction takes
+    a lock-key lock only after its one family lock, and a move that releases one key
+    and takes another takes both first, in sorted order of `(name, key)`. The keys are
+    sorted for one token's move only: a cascade in one family transaction (children that
+    end, a parent that moves on) can take them out of order. Postgres then stops one of
+    two such transactions as a deadlock, the call runs once more, and the clock grants
+    whatever is left over. A release
+    never grants the lock to a waiter of another family in the same transaction: the
+    engine grants it in a transaction of its own, after the commit, which takes the
+    waiter's family lock first and the lock-key lock after it. So no transaction ever
+    waits for a second family lock.
+
     A heartbeat changes task rows without a token lock, in the order of their ids. A
     change to a family can change the tasks of several children in another order.
     Then Postgres finds a deadlock and stops one transaction. The engine runs a
@@ -700,11 +731,16 @@ class Transaction:
         """Whether `notify` writes: the store's `notices_on`."""
         self._channel = channel
         self._holder = holder
-        self.readied: list[tuple[str, dict[str, str]]] = []
+        self.readied: list[tuple[str, dict[str, str], str | None]] = []
         """The states, as a claim names them, whose task became claimable here, with
-        the labels of the task's token."""
+        the labels of the task's token and the holder the task is reserved for (None:
+        any holder)."""
         self._locks = session.get_bind().dialect.name == "postgresql"
         self._locked: set[str] = set()
+        self._key_locks: set[str] = set()
+        self.freed: list[tuple[str, str, str]] = []
+        """(scope, name, key) of each lock released here; the engine grants them after the
+        commit."""
         self._families: dict[str, str] = {}
         """Token id -> the id of its top token, as `family` found it or `adopt` set it."""
 
@@ -753,9 +789,21 @@ class Transaction:
 
     # ── ledger ──────────────────────────────────────────────────────────
 
-    def append(self, token: str, kind: str, /, *, key: str | None = None, **data: Any) -> int:
+    def append(
+        self,
+        token: str,
+        kind: str,
+        /,
+        *,
+        key: str | None = None,
+        fields: Mapping[str, Any] | None = None,
+        **data: Any,
+    ) -> int:
         """Record one entry. Returns its seq: the next number for this token. `token`
-        and `kind` are positional only, so `data` can have a key `token` too."""
+        and `kind` are positional only, so `data` can have a key `token` too. `key` is
+        the entry's idempotency key; `fields` are data whose names `key` and `fields`
+        cannot be keywords."""
+        data = {**(fields or {}), **data}
         self.lock_token(token)
         last = self._session.scalar(
             select(func.max(tables.LedgerEntry.seq)).where(tables.LedgerEntry.token == token)
@@ -797,22 +845,33 @@ class Transaction:
         )
         self._session.flush()
 
-    def ready(self, state: str, labels: Mapping[str, str], *, token: str = "") -> None:
+    def ready(
+        self,
+        state: str,
+        labels: Mapping[str, str],
+        *,
+        token: str = "",
+        reserved_for: str | None = None,
+    ) -> None:
         """A task of `state` (`<workflow>/<state>` for a child), of a token with
-        `labels`, can be claimed once this transaction commits."""
-        entry = (state, dict(labels))
+        `labels`, can be claimed once this transaction commits; with `reserved_for`,
+        by that holder only."""
+        entry = (state, dict(labels), reserved_for)
         if entry in self.readied:
             return
         self.readied.append(entry)
         if self._channel is not None:
             # Sent with the commit, or not at all: the other replicas hear it then.
-            payload = json.dumps(
-                {"state": state, "labels": dict(labels), "from": self._holder},
-                ensure_ascii=False,
-            )
+            heard: dict[str, Any] = {"state": state, "labels": dict(labels), "from": self._holder}
+            if reserved_for is not None:
+                heard["reserved_for"] = reserved_for
+            payload = json.dumps(heard, ensure_ascii=False)
             if len(payload.encode("utf-8")) > NOTIFY_MOST:
                 # Too long for Postgres: the listeners read the token's labels instead.
-                payload = json.dumps({"state": state, "token": token, "from": self._holder})
+                heard = {"state": state, "token": token, "from": self._holder}
+                if reserved_for is not None:
+                    heard["reserved_for"] = reserved_for
+                payload = json.dumps(heard)
             self._session.execute(
                 text("SELECT pg_notify(:channel, :payload)"),
                 {"channel": self._channel, "payload": payload},
@@ -878,10 +937,14 @@ class Transaction:
         )
 
     def counts(self, token: str) -> dict[str, int]:
-        """How many times each event was accepted on the token."""
+        """How many times each event was accepted on the token since its last reset: a
+        `counts_reset` that names an event starts its count again."""
         counts: dict[str, int] = {}
         for entry in self.entries(token):
-            if entry.kind == "event_accepted":
+            if entry.kind == "counts_reset":
+                for name in entry.data["events"]:
+                    counts.pop(name, None)
+            elif entry.kind == "event_accepted":
                 event_name = entry.data["event"]
                 counts[event_name] = counts.get(event_name, 0) + 1
         return counts
@@ -919,6 +982,40 @@ class Transaction:
     def add_token(self, row: tables.Token) -> None:
         self._session.add(row)
         self._session.flush()
+
+    def count_holder(self, holder: str, labels: dict[str, str]) -> int:
+        """How many tasks `holder` has now whose token has each of `labels`: claimed or
+        waiting with that holder, or reserved for it."""
+        query = (
+            select(func.count())
+            .select_from(tables.Task)
+            .join(tables.Token, tables.Token.token == tables.Task.token)
+            .where(
+                or_(
+                    and_(
+                        tables.Task.status.in_(("claimed", "waiting")), tables.Task.holder == holder
+                    ),
+                    and_(tables.Task.status == "reserved", tables.Task.reserved_for == holder),
+                ),
+                *with_labels(labels),
+            )
+        )
+        return self._session.scalar(query) or 0
+
+    def latest_holder(self, token: str, state: str) -> str | None:
+        """The holder of the token's latest task of `state` (any visit, any attempt): the
+        holder of its last claim. None when the token has no task of `state`, or its
+        latest one was never claimed."""
+        return self._session.scalar(
+            select(tables.Task.holder)
+            .where(
+                tables.Task.token == token,
+                tables.Task.state == state,
+                tables.Task.kind == "state",
+            )
+            .order_by(tables.Task.id.desc())
+            .limit(1)
+        )
 
     def count_claimed(self, labels: dict[str, str]) -> int:
         """How many tasks are claimed now whose token has each of `labels`."""
@@ -1014,6 +1111,17 @@ class Transaction:
         )
         return {task: dict(labels) for task, labels in rows}
 
+    def task_rows(self, tasks: Collection[int]) -> list[tuple[tables.Task, tables.Token]]:
+        """Each task in `tasks` with its token; a task that is not there is left out."""
+        if not tasks:
+            return []
+        rows = self._session.execute(
+            select(tables.Task, tables.Token)
+            .join(tables.Token, tables.Token.token == tables.Task.token)
+            .where(tables.Task.id.in_(list(tasks)))
+        )
+        return [(task, token) for task, token in rows]
+
     def set_labels(self, token: str, labels: dict[str, str]) -> None:
         """The rows of a new token's labels."""
         for key, value in labels.items():
@@ -1091,6 +1199,25 @@ class Transaction:
         self._session.flush()
         return task
 
+    def queue_collect_task(
+        self, token: str, state: str, visit: int, event: str, payload: dict[str, Any] | None
+    ) -> tables.Task:
+        """A queued collector task of `event`, made in the token's `state` and `visit`.
+        Its id is known on return."""
+        task = tables.Task(
+            token=token,
+            state=state,
+            visit=visit,
+            status="queued",
+            queued_at=self.now,
+            kind="collect",
+            event=event,
+            payload=payload,
+        )
+        self._session.add(task)
+        self._session.flush()
+        return task
+
     def task(self, task_id: int) -> tables.Task | None:
         """The task, read again after its token's lock is taken: what was read before
         the lock can have changed while this transaction waited for it."""
@@ -1100,51 +1227,482 @@ class Transaction:
         self.lock_token(task.token)
         return self._session.get(tables.Task, task_id, populate_existing=True)
 
-    def open_tasks(self, token: str) -> list[tables.Task]:
-        """The token's tasks that are queued, claimed or waiting."""
-        return list(
-            self._session.scalars(
-                select(tables.Task)
-                .where(
-                    tables.Task.token == token,
-                    tables.Task.status.in_(("queued", "claimed", "waiting")),
-                )
-                .order_by(tables.Task.id)
-            )
+    def open_tasks(
+        self, token: str, kind: Literal["state", "collect"] | None = None
+    ) -> list[tables.Task]:
+        """The token's tasks that are queued, reserved, claimed, waiting or waiting for a
+        lock (`lock_wait`). With `kind`:
+        state tasks or collector tasks only; None: both."""
+        query = select(tables.Task).where(
+            tables.Task.token == token,
+            tables.Task.status.in_(("queued", "reserved", "claimed", "waiting", "lock_wait")),
         )
+        if kind is not None:
+            query = query.where(tables.Task.kind == kind)
+        return list(self._session.scalars(query.order_by(tables.Task.id)))
 
     def claim_task(
         self,
         supervisor: str,
+        holder: str,
         states: Collection[str],
         labels: dict[str, str] | None = None,
-    ) -> tables.Task | None:
-        """Claim the oldest queued task of one of `states` whose token is active and
-        not busy. `<state>` names a state of the main workflow; `<workflow>/<state>`
-        names a state of a child workflow. Two supervisors never take the same task."""
-        candidates = self._session.execute(
-            select(tables.Task.id, tables.Task.token)
+        limits: Sequence[Limit] = (),
+        scope_keys: Sequence[str] = (),
+    ) -> tuple[tables.Task, bool] | None:
+        """Claim a task of one of `states` whose token is active and not busy: first
+        one reserved for `holder`, then an open one, the oldest first. `<state>` names a
+        state of the main workflow; `<workflow>/<state>` names a state of a child
+        workflow; `@event:<name>` (`<workflow>/@event:<name>`) names a collector task.
+        A task reserved for another holder is never taken. Two supervisors
+        never take the same task. The bool: the task was reserved before this claim.
+
+        With `limits`: the capacity locks come first, in sorted order, before any token
+        lock; then a task is taken only if every limit that matches it stays at or
+        below its `max`. A task held back by a limit is skipped, and the next one in
+        claim order is tried, past the first `CANDIDATES`, until one is granted or none is
+        left. `scope_keys` are the plane's, for the lock names."""
+        for name in sorted({capacity_lock_name(limit, scope_keys) for limit in limits}):
+            self.capacity_lock(name)
+        counts: dict[int, int] = {}  # each limit's count, read at most once in this claim
+        rank = case((tables.Task.status == "reserved", 0), else_=1)
+        after: tuple[int, int] | None = None  # (rank, id) of the last candidate seen
+        while True:
+            query = (
+                select(tables.Task, tables.Token, rank)
+                .join(tables.Token, tables.Token.token == tables.Task.token)
+                .where(
+                    tables.Token.status == "active",  # a paused token's task waits
+                    *with_labels(labels),
+                    or_(
+                        and_(tables.Task.kind == "state", _served(states), _claimable_by(holder)),
+                        and_(
+                            tables.Task.kind == "collect",
+                            tables.Task.status == "queued",
+                            _served_events(states),
+                        ),
+                    ),
+                )
+                .order_by(rank, tables.Task.id)
+                .limit(CANDIDATES)
+            )
+            if after is not None:
+                query = query.where(
+                    or_(
+                        rank > after[0],
+                        and_(rank == after[0], tables.Task.id > after[1]),
+                    )
+                )
+            candidates = self._session.execute(query).all()
+            for first, first_row, _ in candidates:
+                # The limits come first, on the page's unlocked read: labels are fixed at
+                # start, and the claim name comes from the task. A held-back task is never
+                # locked, so a claim over many of them holds no token lock for them.
+                if self._held_back(limits, first_row, first, holder, counts):
+                    continue  # held back by a limit: try the next one
+                if not self.lock_token(first.token, wait=False):
+                    continue  # its token is busy; the task is there next time
+                if (found := self._reread(first.id, first.token, holder)) is None:
+                    continue  # it changed after the first read
+                task, row = found
+                if self._held_back(limits, row, task, holder, counts):
+                    continue  # pragma: no cover - it changed between the two reads
+                reserved = task.status == "reserved"
+                task.status, task.claimed_by = "claimed", supervisor
+                task.holder, task.claimed_at = holder, self.now
+                task.reserved_for = None
+                task.attempt += 1
+                return task, reserved
+            if len(candidates) < CANDIDATES:
+                return None
+            last = candidates[-1]
+            after = (last[2], last[0].id)  # the next page: past this one, in claim order
+
+    def _held_back(
+        self,
+        limits: Sequence[Limit],
+        row: tables.Token,
+        task: tables.Task,
+        holder: str,
+        counts: dict[int, int],
+    ) -> bool:
+        """Whether a limit that matches the task holds it back. A limit's count is read
+        once for the claim: the capacity locks keep it still, and this claim changes no
+        task before it takes one."""
+        name = claim_name(row, task)
+        for index, limit in enumerate(limits):
+            if not limit.matches(name, row.labels) or counted(limit, task, holder):
+                continue
+            if index not in counts:
+                counts[index] = self.count_limit(limit, holder)
+            if counts[index] + 1 > limit.max:
+                return True
+        return False
+
+    def _reread(
+        self, task_id: int, token: str, holder: str
+    ) -> tuple[tables.Task, tables.Token] | None:
+        """The task and its token, read again under the token's lock; None when the
+        task can no longer be claimed by `holder`."""
+        task = self._session.get(tables.Task, task_id, populate_existing=True)
+        row = self._session.get(tables.Token, token, populate_existing=True)
+        if (
+            task is None
+            or row is None
+            or row.status != "active"
+            or not (
+                task.status == "queued"
+                or (task.status == "reserved" and task.reserved_for == holder)
+            )
+        ):
+            return None
+        return task, row
+
+    def capacity_lock(self, name: str) -> None:
+        """Postgres: take the lock of one limit until this transaction ends, by a
+        transaction-scoped advisory lock on the namespace and `name`. Take several in
+        sorted order, before any token lock. SQLite: nothing (one writer)."""
+        if not self._locks:
+            return
+        self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": lock_key(self._namespace, name)},
+        )
+
+    def count_limit(self, limit: Limit, holder: str) -> int:
+        """How many tasks `limit` counts now: those whose token has its labels and whose
+        claim name is one of its states, in status `claimed` (`held`: also `waiting` and
+        `reserved`); with `per_holder`, only those of `holder`. A collector task is
+        counted by `@event:` and its event, as a claim names it."""
+        task = tables.Task
+        counts: ColumnElement[bool] = task.status == "claimed"
+        if limit.counting == "held":
+            counts = task.status.in_(("claimed", "waiting"))
+        if limit.per_holder:
+            counts = and_(counts, task.holder == holder)
+        if limit.counting == "held":
+            reserved = task.status == "reserved"
+            if limit.per_holder:
+                reserved = and_(reserved, task.reserved_for == holder)
+            counts = or_(counts, reserved)
+        query = (
+            select(func.count())
+            .select_from(tables.Task)
             .join(tables.Token, tables.Token.token == tables.Task.token)
+            .where(counts, *with_labels(dict(limit.labels)))
+        )
+        if limit.states is not None:
+            names = list(limit.states)
+            query = query.where(
+                or_(
+                    and_(tables.Task.kind == "state", _served(names)),
+                    and_(tables.Task.kind == "collect", _served_events(names)),
+                )
+            )
+        return self._session.scalar(query) or 0
+
+    # ── locks ───────────────────────────────────────────────────────────
+
+    def lock_key_lock(self, scope: str, name: str, key: str) -> None:
+        """Postgres: take the lock of one lock key until this transaction ends. Take it
+        only after the family lock, and several in sorted order. SQLite: nothing."""
+        if not self._locks:
+            return
+        found = lock_key(self._namespace, f"{LOCK_KEY_LOCK}{scope}/{name}/{key}")
+        if found in self._key_locks:
+            return
+        self._session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": found}
+        )
+        self._key_locks.add(found)
+
+    def lock_row(self, scope: str, name: str, key: str) -> tables.Lock | None:
+        """Who holds the lock key now, read again; None: nobody."""
+        return self._session.scalar(
+            select(tables.Lock)
+            .where(tables.Lock.scope == scope, tables.Lock.name == name, tables.Lock.key == key)
+            .execution_options(populate_existing=True)
+        )
+
+    def add_lock(self, scope: str, name: str, key: str, token: str) -> None:
+        self._session.add(tables.Lock(scope=scope, name=name, key=key, token=token, since=self.now))
+        self._session.flush()
+
+    def delete_lock(self, row: tables.Lock) -> None:
+        self._session.delete(row)
+        self._session.flush()
+
+    def enqueue(self, scope: str, name: str, key: str, token: str) -> int:
+        """Put `token` at the end of the lock key's queue. Returns its position: 1 is
+        the first in line."""
+        row = tables.LockWait(scope=scope, name=name, key=key, token=token, at=self.now)
+        self._session.add(row)
+        self._session.flush()
+        return self._position(row)
+
+    def _position(self, row: tables.LockWait) -> int:
+        query = (
+            select(func.count())
+            .select_from(tables.LockWait)
             .where(
-                tables.Task.status == "queued",
-                _served(states),
-                tables.Token.status == "active",  # a paused token's task waits
-                *with_labels(labels),
+                tables.LockWait.scope == row.scope,
+                tables.LockWait.name == row.name,
+                tables.LockWait.key == row.key,
+                tables.LockWait.id <= row.id,
+            )
+        )
+        return self._session.scalar(query) or 0
+
+    def first_waiting(self, scope: str, name: str, key: str) -> tables.LockWait | None:
+        """The first token in the lock key's queue, read again; None: nobody waits."""
+        return self._session.scalar(
+            select(tables.LockWait)
+            .where(
+                tables.LockWait.scope == scope,
+                tables.LockWait.name == name,
+                tables.LockWait.key == key,
+            )
+            .order_by(tables.LockWait.id)
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+
+    def queue(self, scope: str, name: str, key: str) -> list[str]:
+        """The tokens in the lock key's queue, first in line first."""
+        return list(
+            self._session.scalars(
+                select(tables.LockWait.token)
+                .where(
+                    tables.LockWait.scope == scope,
+                    tables.LockWait.name == name,
+                    tables.LockWait.key == key,
+                )
+                .order_by(tables.LockWait.id)
+            )
+        )
+
+    def leave_queue(self, token: str) -> None:
+        """Take `token` out of every queue it waits in."""
+        self._session.execute(
+            delete(tables.LockWait)
+            .where(tables.LockWait.token == token)
+            .execution_options(synchronize_session=False)
+        )
+
+    def leave_queue_row(self, row: tables.LockWait) -> None:
+        """Take one row out of its queue."""
+        self._session.execute(
+            delete(tables.LockWait)
+            .where(tables.LockWait.id == row.id)
+            .execution_options(synchronize_session=False)
+        )
+
+    def lock_wait_task(self, token: str) -> tables.Task | None:
+        """The token's state task that waits for a lock, if it has one."""
+        return self._session.scalar(
+            select(tables.Task)
+            .where(
+                tables.Task.token == token,
+                tables.Task.kind == "state",
+                tables.Task.status == "lock_wait",
+            )
+            .order_by(tables.Task.id.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+
+    def token_locks(self, tokens: Collection[str]) -> dict[str, list[dict[str, Any]]]:
+        """For each token in `tokens` that holds or waits for a lock: `{name, key,
+        position}` of each, where position 0 means that it holds the lock."""
+        if not tokens:
+            return {}
+        found: dict[str, list[dict[str, Any]]] = {}
+        held = self._session.execute(
+            select(tables.Lock.token, tables.Lock.name, tables.Lock.key)
+            .where(tables.Lock.token.in_(sorted(tokens)))
+            .order_by(tables.Lock.name, tables.Lock.key)
+        )
+        for token, name, key in held:
+            found.setdefault(token, []).append({"name": name, "key": key, "position": 0})
+        waits = self._session.scalars(
+            select(tables.LockWait)
+            .where(tables.LockWait.token.in_(sorted(tokens)))
+            .order_by(tables.LockWait.id)
+        )
+        for row in waits:
+            position = self._position(row)
+            found.setdefault(row.token, []).append(
+                {"name": row.name, "key": row.key, "position": position}
+            )
+        return found
+
+    def free_locks_with_waiters(self) -> list[tuple[str, str, str]]:
+        """(scope, name, key) of each lock key that nobody holds and someone waits for."""
+        held = exists().where(
+            tables.Lock.scope == tables.LockWait.scope,
+            tables.Lock.name == tables.LockWait.name,
+            tables.Lock.key == tables.LockWait.key,
+        )
+        rows = self._session.execute(
+            select(tables.LockWait.scope, tables.LockWait.name, tables.LockWait.key)
+            .where(~held)
+            .group_by(tables.LockWait.scope, tables.LockWait.name, tables.LockWait.key)
+            .order_by(func.min(tables.LockWait.id))
+        )
+        return [(scope, name, key) for scope, name, key in rows]
+
+    # ── presence ────────────────────────────────────────────────────────
+
+    def touch_contact(self, holder: str) -> None:
+        """Make now the holder's last contact: one value for the holder, in every scope.
+        Call it last in a transaction, so that the row is locked for the shortest
+        time and no one waits on it while holding another lock."""
+        dialect = postgresql if self._locks else sqlite
+        self._session.execute(
+            dialect.insert(tables.Holder)
+            .values(holder=holder, last_contact=self.now)
+            .on_conflict_do_update(index_elements=["holder"], set_={"last_contact": self.now})
+            .execution_options(synchronize_session=False)
+        )
+
+    def contact(self, holder: str) -> datetime | None:
+        """The holder's last contact; None for a holder that never made contact."""
+        return self._session.scalar(
+            select(tables.Holder.last_contact).where(tables.Holder.holder == holder)
+        )
+
+    def quiet_candidates(
+        self, *, before: datetime | None = None, token: str | None = None
+    ) -> list[tuple[str, str, str, datetime]]:
+        """The state tasks of active tokens that a holder has (claimed, waiting, or
+        reserved for it) and has not been told about in this absence: (token, state,
+        holder, last contact). With `before`: only holders whose contact is at or before
+        it. With `token`: that token only."""
+        holder = case(
+            (tables.Task.status == "reserved", tables.Task.reserved_for),
+            else_=tables.Task.holder,
+        )
+        query = (
+            select(tables.Task.token, tables.Task.state, holder, tables.Holder.last_contact)
+            .join(tables.Token, tables.Token.token == tables.Task.token)
+            .join(tables.Holder, tables.Holder.holder == holder)
+            .outerjoin(
+                tables.QuietMark,
+                and_(
+                    tables.QuietMark.holder == holder, tables.QuietMark.token == tables.Task.token
+                ),
+            )
+            .where(
+                tables.Token.status == "active",
+                tables.Task.kind == "state",
+                tables.Task.status.in_(("claimed", "waiting", "reserved")),
+                tables.QuietMark.token.is_(None),
+                tables.Holder.last_contact.is_not(None),
             )
             .order_by(tables.Task.id)
-            .limit(CANDIDATES)
-        ).all()
-        for task_id, token in candidates:
-            if not self.lock_token(token, wait=False):
-                continue  # its token is busy; the task is there next time
-            task = self._session.get(tables.Task, task_id, populate_existing=True)
-            row = self._session.get(tables.Token, token, populate_existing=True)
-            if task is None or task.status != "queued" or row is None or row.status != "active":
-                continue  # it changed after the first read
-            task.status, task.claimed_by = "claimed", supervisor
-            task.attempt += 1
-            return task
-        return None
+        )
+        if before is not None:
+            query = query.where(tables.Holder.last_contact <= before)
+        if token is not None:
+            query = query.where(tables.Task.token == token)
+        return [(t, s, h, c) for t, s, h, c in self._session.execute(query) if h and c]
+
+    def back_marks(self, *, token: str | None = None) -> list[tuple[str, str, datetime]]:
+        """The quiet marks whose holder made contact after the mark: (holder, token,
+        since). With `token`: that token's only."""
+        query = (
+            select(tables.QuietMark.holder, tables.QuietMark.token, tables.QuietMark.since)
+            .join(tables.Holder, tables.Holder.holder == tables.QuietMark.holder)
+            .where(tables.Holder.last_contact > tables.QuietMark.since)
+            .order_by(tables.QuietMark.since, tables.QuietMark.token)
+        )
+        if token is not None:
+            query = query.where(tables.QuietMark.token == token)
+        return [(h, t, s) for h, t, s in self._session.execute(query)]
+
+    def add_mark(self, holder: str, token: str, since: datetime) -> None:
+        """Remember that `token` was told its holder is quiet since `since`."""
+        self._session.add(tables.QuietMark(holder=holder, token=token, since=since))
+        self._session.flush()
+
+    def delete_mark(self, holder: str, token: str) -> None:
+        self._session.execute(
+            delete(tables.QuietMark)
+            .where(tables.QuietMark.holder == holder, tables.QuietMark.token == token)
+            .execution_options(synchronize_session=False)
+        )
+
+    # ── released holders ────────────────────────────────────────────────
+
+    def released(self, holder: str, labels: Mapping[str, str]) -> bool:
+        """Whether `holder` was released for labels that `labels` has every pair of."""
+        return any(
+            has_labels(labels, row.labels)
+            for row in self._session.scalars(
+                select(tables.ReleasedHolder).where(tables.ReleasedHolder.holder == holder)
+            )
+        )
+
+    def add_released(self, holder: str, labels: Mapping[str, str]) -> None:
+        """Remember that `holder` was released for `labels`: a row for the same holder
+        and equal labels is replaced."""
+        for row in self._released_rows(holder):
+            if dict(row.labels) == dict(labels):
+                self._session.delete(row)
+        self._session.add(tables.ReleasedHolder(holder=holder, labels=dict(labels), at=self.now))
+        self._session.flush()
+
+    def clear_released(self, holder: str, labels: Mapping[str, str]) -> None:
+        """The holder claims with `labels`: forget each release whose labels are all in them."""
+        for row in self._released_rows(holder):
+            if has_labels(labels, row.labels):
+                self._session.delete(row)
+        self._session.flush()
+
+    def _released_rows(self, holder: str) -> list[tables.ReleasedHolder]:
+        return list(
+            self._session.scalars(
+                select(tables.ReleasedHolder).where(tables.ReleasedHolder.holder == holder)
+            )
+        )
+
+    def release_timer(self, token: str) -> tables.Timer | None:
+        """The token's pending release timer, if it has one."""
+        return self._session.scalar(
+            select(tables.Timer)
+            .where(
+                tables.Timer.token == token,
+                tables.Timer.status == "pending",
+                tables.Timer.kind == "release",
+            )
+            .order_by(tables.Timer.id.desc())
+            .limit(1)
+        )
+
+    def holder_tasks(
+        self, holder: str, digests: Collection[str] | None = None
+    ) -> list[tables.Task]:
+        """The tasks that `holder` has now: claimed or waiting with that holder, or
+        reserved for it, the oldest first. With `digests`: only tasks of tokens in one of
+        those scopes; None: every scope."""
+        found = list(
+            self._session.scalars(
+                select(tables.Task)
+                .where(
+                    or_(
+                        and_(
+                            tables.Task.status.in_(("claimed", "waiting")),
+                            tables.Task.holder == holder,
+                        ),
+                        and_(tables.Task.status == "reserved", tables.Task.reserved_for == holder),
+                    )
+                )
+                .order_by(tables.Task.id)
+            )
+        )
+        if digests is None:
+            return found
+        return [task for task in found if digest_of(task.token) in digests]
 
     def last_claim(self, supervisor: str) -> tables.Claim:
         """The last claim of `supervisor` that named a request id. Locked on Postgres
@@ -1181,8 +1739,8 @@ class Transaction:
         )
         self._session.flush()
 
-    def renew_leases(self, supervisor: str, ids: Collection[int], until: datetime) -> set[int]:
-        """Move the lease of each task in `ids` that `supervisor` still holds (claimed,
+    def renew_leases(self, holder: str, ids: Collection[int], until: datetime) -> set[int]:
+        """Move the lease of each task in `ids` that `holder` still holds (claimed,
         by it, with no lease yet, or a lease that has not yet ended) to `until`.
         Returns those ids. A task whose lease already ended is not renewed: it is
         reported lost, even before the sweep that frees it runs. No token lock: one
@@ -1193,7 +1751,7 @@ class Transaction:
             update(tables.Task)
             .where(
                 tables.Task.id.in_(sorted(ids)),
-                tables.Task.claimed_by == supervisor,
+                tables.Task.holder == holder,
                 tables.Task.status == "claimed",
                 or_(tables.Task.lease_until.is_(None), tables.Task.lease_until >= self.now),
             )
@@ -1202,6 +1760,24 @@ class Transaction:
             .execution_options(synchronize_session=False)
         )
         return set(renewed)
+
+    def current_holders(self, tokens: Collection[str]) -> dict[str, str]:
+        """The holder of each token in `tokens` whose task is claimed, waiting or reserved
+        now: the holder of a reserved task is the one it is reserved for."""
+        if not tokens:
+            return {}
+        holder = case(
+            (tables.Task.status == "reserved", tables.Task.reserved_for), else_=tables.Task.holder
+        )
+        rows = self._session.execute(
+            select(tables.Task.token, holder).where(
+                tables.Task.token.in_(sorted(tokens)),
+                tables.Task.kind == "state",
+                tables.Task.status.in_(("claimed", "waiting", "reserved")),
+                holder.is_not(None),
+            )
+        )
+        return {token: holder for token, holder in rows if holder is not None}
 
     def end_lease(self, task_id: int) -> bool:
         """End the lease of a claimed task, only if it is still over now. False if a
@@ -1320,9 +1896,10 @@ class Transaction:
 
     def purge(self, tokens: Collection[str], *, family: str) -> None:
         """Delete every row that names one of `tokens`, in each table: the ledger, the
-        tasks, the timers, the memory, the labels, the start keys and the tokens. The
-        notices of `family`, the top token of them all, go too, except those that a
-        deliverer holds now and deletes itself. Call it under the family's lock.
+        tasks, the timers, the memory, the labels, the start keys, the quiet marks, the
+        lock queue, the locks and the tokens. The notices of `family`, the top token of
+        them all, go too, except those that a deliverer holds now and deletes itself. Call it
+        under the family's lock.
 
         It never waits for a row of `claims` (see the lock order above). A
         supervisor's last claim can keep the id of a purged task: an id is never
@@ -1333,6 +1910,7 @@ class Transaction:
             for table in (
                 tables.LedgerEntry, tables.Task, tables.Timer, tables.Memory,
                 tables.TokenLabel, tables.StartKey, tables.Token,
+                tables.QuietMark, tables.LockWait, tables.Lock,
             ):  # fmt: skip
                 self._session.execute(
                     delete(table)
@@ -1375,15 +1953,64 @@ def _free(row: tables.ControlPlane, holder: str, now: datetime) -> bool:
     return row.since + SERVING_LEASE < now
 
 
-def _served(states: Collection[str]) -> ColumnElement[bool]:
-    """The tasks of `states`: `<state>` for the main workflow, whose tokens have no
-    workflow; `<workflow>/<state>` for a child workflow."""
+def _claimable_by(holder: str) -> ColumnElement[bool]:
+    """The tasks `holder` may take: the open ones, and those reserved for it."""
+    return or_(
+        tables.Task.status == "queued",
+        and_(tables.Task.status == "reserved", tables.Task.reserved_for == holder),
+    )
+
+
+def _by_workflow(
+    states: Collection[str], column: InstrumentedAttribute[Any], *, events: bool
+) -> ColumnElement[bool]:
+    """The tasks whose `column` is one of the names in `states` of the wanted kind: the
+    event claim names `@event:<name>` (`events`), or the state names."""
     by_workflow: dict[str, set[str]] = {}
     for name in states:
         workflow, _, state = name.rpartition("/")
-        by_workflow.setdefault(workflow, set()).add(state)
+        if state.startswith(EVENT_CLAIM) == events:
+            by_workflow.setdefault(workflow, set()).add(state.removeprefix(EVENT_CLAIM))
     found: list[ColumnElement[bool]] = []
     for workflow, names in sorted(by_workflow.items()):
         own = tables.Token.workflow.is_(None) if not workflow else tables.Token.workflow == workflow
-        found.append(and_(own, tables.Task.state.in_(sorted(names))))
+        found.append(and_(own, column.in_(sorted(names))))
     return or_(*found) if found else false()
+
+
+def claim_state_name(row: tables.Token, state: str) -> str:
+    """`state` as a claim names it: `<workflow>/<state>` for a child token."""
+    return state if row.workflow is None else f"{row.workflow}/{state}"
+
+
+def collector_name(row: tables.Token, task: tables.Task) -> str:
+    """The name that a claim gives a collector task: `@event:<name>`, with the workflow."""
+    return claim_state_name(row, f"{EVENT_CLAIM}{task.event}")
+
+
+def claim_name(row: tables.Token, task: tables.Task) -> str:
+    """The name that a claim gives the task: its state, or `@event:<name>` for a
+    collector task (`<workflow>/` first for a child token)."""
+    if task.kind == "state":
+        return claim_state_name(row, task.state)
+    return collector_name(row, task)
+
+
+def counted(limit: Limit, task: tables.Task, holder: str) -> bool:
+    """Whether `task` already counts for `limit`: a task reserved for `holder` under
+    `held` counting. A limit never holds it back, even when the count is over `max`:
+    reservations made outside a claim can push it there."""
+    return limit.counting == "held" and task.status == "reserved" and task.reserved_for == holder
+
+
+def _served(states: Collection[str]) -> ColumnElement[bool]:
+    """The state tasks of `states`: `<state>` for the main workflow, whose tokens have no
+    workflow; `<workflow>/<state>` for a child workflow. A name `@event:<name>` is not
+    a state."""
+    return _by_workflow(states, tables.Task.state, events=False)
+
+
+def _served_events(states: Collection[str]) -> ColumnElement[bool]:
+    """The collector tasks that `states` name: `@event:<name>` for the main workflow,
+    `<workflow>/@event:<name>` for a child workflow."""
+    return _by_workflow(states, tables.Task.event, events=True)

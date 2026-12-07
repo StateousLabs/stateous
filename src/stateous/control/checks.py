@@ -55,6 +55,16 @@ def supervisor_name(value: Any) -> str:
     return name(value, "supervisor", MAX_SUPERVISOR, code="invalid_argument")
 
 
+def required_supervisor(body: dict[str, Any]) -> str:
+    """The supervisor named by a report, note or memory call. Missing or null is 422
+    `invalid_body`; present but wrong is 422 `invalid_argument`."""
+    if body.get("supervisor") is None:
+        raise Problem(
+            422, "the call needs a 'supervisor': the one that holds the task", "invalid_body"
+        )
+    return supervisor_name(body["supervisor"])
+
+
 def state_names(value: Any, what: str) -> list[str]:
     items = cast("list[Any]", value) if isinstance(value, list) else None
     if items is None or not all(isinstance(i, str) and 1 <= len(i) <= MAX_STATE for i in items):

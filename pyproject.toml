@@ -1,6 +1,6 @@
 [project]
 name = "stateous"
-version = "0.6.0"
+version = "0.7.0"
 description = "A process as a graph of states. A control plane keeps every token durable."
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
@@ -79,6 +79,9 @@ packages = ["src/stateous"]
 "docs/concepts/data.md" = "stateous/skill/references/concepts/data.md"
 "docs/concepts/two-sides.md" = "stateous/skill/references/concepts/two-sides.md"
 "docs/concepts/tasks-and-routines.md" = "stateous/skill/references/concepts/tasks-and-routines.md"
+"docs/concepts/holders.md" = "stateous/skill/references/concepts/holders.md"
+"docs/concepts/collector.md" = "stateous/skill/references/concepts/collector.md"
+"docs/concepts/locks.md" = "stateous/skill/references/concepts/locks.md"
 "docs/concepts/guards.md" = "stateous/skill/references/concepts/guards.md"
 "docs/concepts/timers.md" = "stateous/skill/references/concepts/timers.md"
 "docs/concepts/context-notes-memory.md" = "stateous/skill/references/concepts/context-notes-memory.md"
@@ -99,6 +102,9 @@ packages = ["src/stateous"]
 "docs/how-to/embed-a-control-plane.md" = "stateous/skill/references/how-to/embed-a-control-plane.md"
 "docs/how-to/write-a-transport.md" = "stateous/skill/references/how-to/write-a-transport.md"
 "docs/how-to/run-replicas.md" = "stateous/skill/references/how-to/run-replicas.md"
+"docs/examples/deploys.md" = "stateous/skill/references/examples/deploys.md"
+"docs/examples/render-farm.md" = "stateous/skill/references/examples/render-farm.md"
+"docs/examples/expense-approval.md" = "stateous/skill/references/examples/expense-approval.md"
 "docs/inside/words.md" = "stateous/skill/references/inside/words.md"
 "docs/inside/event-graph.md" = "stateous/skill/references/inside/event-graph.md"
 "docs/inside/workflows.md" = "stateous/skill/references/inside/workflows.md"
@@ -121,6 +127,7 @@ include = [
     "docs/getting-started.md",
     "docs/concepts",
     "docs/how-to",
+    "docs/examples",
     "docs/inside",
     "docs/reference",
     "mkdocs.yml",
@@ -159,6 +166,12 @@ typeCheckingMode = "strict"
 executionEnvironments = [
     { root = "examples/sdlc" },
     { root = "examples/sdlc-supervisor" },
+    { root = "examples/deploys" },
+    { root = "examples/deploys-supervisor" },
+    { root = "examples/render-farm" },
+    { root = "examples/render-farm-supervisor" },
+    { root = "examples/expense-approval" },
+    { root = "examples/expense-approval-supervisor" },
 ]
 
 # CI measures coverage in the Postgres job, which runs every test. The end-to-end tests

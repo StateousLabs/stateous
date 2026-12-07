@@ -85,9 +85,13 @@ def test_every_route_passes_its_caller(tmp_path: Path) -> None:
                     client.get("/tokens/T-1"),
                     client.get("/tokens", params={"label": "user=u1"}),
                     client.get("/tokens/T-1/history"),
-                    client.post(f"/tasks/{task}/note", json={"text": "x", "attempt": attempt}),
+                    client.post(
+                        f"/tasks/{task}/note",
+                        json={"text": "x", "attempt": attempt, "supervisor": "box"},
+                    ),
                     client.put(
-                        f"/tasks/{task}/memory", json={"key": "k", "value": 1, "attempt": attempt}
+                        f"/tasks/{task}/memory",
+                        json={"key": "k", "value": 1, "attempt": attempt, "supervisor": "box"},
                     ),
                     client.post("/tasks/heartbeat", json={"supervisor": "box", "tasks": [task]}),
                     client.post(

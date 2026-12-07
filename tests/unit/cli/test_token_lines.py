@@ -50,6 +50,16 @@ def test_a_purged_line_counts_the_children() -> None:
             {"task": 4, "supervisor": "box-1", "attempt": 1},
             "box-1 took task 4 (attempt 1)",
         ),
+        (
+            "task_claimed",
+            {"task": 4, "supervisor": "box-1", "holder": "box-1", "attempt": 1, "reserved": False},
+            "box-1 took task 4 (attempt 1)",
+        ),
+        (
+            "task_claimed",
+            {"task": 4, "supervisor": "box-1", "holder": "alice", "attempt": 1, "reserved": True},
+            "alice (supervisor box-1) took task 4 (attempt 1)",
+        ),
         ("task_waiting", {"task": 4}, "task 4 waits: the work goes on outside"),
         ("task_done", {"task": 4}, "task 4 done"),
         (
@@ -64,6 +74,11 @@ def test_a_purged_line_counts_the_children() -> None:
         ),
         ("task_cancelled", {"task": 4}, "task 4 cancelled"),
         (
+            "task_silent",
+            {"holder": "h1", "attempt": 2},
+            "the task went silent: kept for h1 (attempt 2 ended, not failed)",
+        ),
+        (
             "event_accepted",
             {"event": "passed", "payload": {"passed": 3}, "state": "testing"},
             'passed in testing: {"passed": 3}',
@@ -73,7 +88,24 @@ def test_a_purged_line_counts_the_children() -> None:
             {"event": "passed", "reason": "not allowed"},
             "passed refused: not allowed",
         ),
+        (
+            "event_collected",
+            {"event": "answer_noted", "payload": {"n": 1}, "state": "coding"},
+            'answer_noted collected in coding: {"n": 1}',
+        ),
+        (
+            "collect_failed",
+            {"task": 9, "event": "answer_noted"},
+            "the collector of answer_noted failed (task 9); the token did not move",
+        ),
         ("timer_fired", {"event": "stuck"}, "timer fired: stuck"),
+        (
+            "lock_waiting",
+            {"lock": "lane", "key": "s1:r", "position": 2},
+            "waits for the lock lane (s1:r), place 2 in line",
+        ),
+        ("lock_acquired", {"lock": "lane", "key": "s1:r"}, "took the lock lane (s1:r)"),
+        ("lock_released", {"lock": "lane", "key": "s1:r"}, "let go of the lock lane (s1:r)"),
         ("note", {"task": 4, "text": "tests run"}, "tests run"),
         (
             "memory_set",

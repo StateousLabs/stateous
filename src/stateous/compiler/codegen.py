@@ -17,7 +17,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, cast
 
+from stateous.model.contract import EVENT_PREFIX
 from stateous.model.graph_file import checksum
+from stateous.model.workflow import HOLDER_BACK, HOLDER_LOST, HOLDER_QUIET, RUN_LIMIT
 
 _SIMPLE = {"string": "str", "integer": "int", "number": "float", "boolean": "bool", "null": "None"}
 _DASH = "—"
@@ -26,9 +28,13 @@ _TAKEN = {
     "BaseModel",
     "Context",
     "Field",
+    "HolderBack",
+    "HolderLost",
+    "HolderQuiet",
     "Literal",
     "Never",
     "Occurrence",
+    "RunLimit",
     "StateRef",
     "events",
     "states",
@@ -56,6 +62,25 @@ class _Model:
     """For an Enum or a constant: the `Literal[...]` it is written as, not a class."""
 
 
+OWN_EVENTS = (HOLDER_QUIET, HOLDER_BACK, HOLDER_LOST, RUN_LIMIT)
+"""Stateous's own events, in the order that a contract lists them."""
+
+_OWN_MODELS = {
+    HOLDER_QUIET: _Model(
+        "HolderQuiet", [_Field("holder", "str", None), _Field("since", "str", None)]
+    ),
+    HOLDER_BACK: _Model(
+        "HolderBack", [_Field("holder", "str", None), _Field("quiet_since", "str", None)]
+    ),
+    HOLDER_LOST: _Model(
+        "HolderLost",
+        [_Field("holder", "str", None), _Field("reason", 'Literal["released", "revoked"]', None)],
+    ),
+    RUN_LIMIT: _Model("RunLimit", [_Field("holder", "str", None), _Field("attempt", "int", None)]),
+}
+"""The payload model of each own event. Times are ISO strings."""
+
+
 Body = tuple[str | None, dict[str, Any]]
 """A workflow of the document: None for the main one, else the child's name; and its
 body (`context`, `states`, `events`, `transitions`)."""
@@ -76,6 +101,9 @@ def generate_contract(document: dict[str, Any]) -> str:
         dict.fromkeys(str(body["context"]) for _, body in bodies if body.get("context"))
     )
     _model_names([model.name for model in models], contexts)
+    own = [name for name in OWN_EVENTS if any(name in _own_used(body) for _, body in bodies)]
+    models += [_OWN_MODELS[name] for name in own]
+    collected = collector_names(document)
     seal = checksum(document)
 
     annotations = " ".join(
@@ -86,7 +114,7 @@ def generate_contract(document: dict[str, Any]) -> str:
     states = [spec for _, body in bodies for spec in _states_of(body).values()]
     if any(not spec.get("emits") and "parallel" not in spec for spec in states):
         typing.append("Never")  # for `StateRef[Never]`, a state with no events
-    has_events = any(_events_of(body) for _, body in bodies)
+    has_events = any(_events_of(body) or _own_used(body) for _, body in bodies)
     used = [("Context", bool(contexts)), ("Occurrence", has_events), ("StateRef", True)]
     imported = [name for name, needed in used if needed]
 
@@ -109,6 +137,8 @@ def generate_contract(document: dict[str, Any]) -> str:
         f"__workflow__ = {json.dumps(workflow)}",
         f"__checksum__ = {json.dumps(seal)}",
     ]
+    if collected:
+        lines += _collected_lines(collected)
     for model in models:
         if model.alias is not None:
             lines += ["", "", f"{model.name} = {model.alias}"]
@@ -168,6 +198,62 @@ def generate_stub(document: dict[str, Any], state: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def collector_names(document: dict[str, Any]) -> list[str]:
+    """The claim names of the collected events: `@event:<name>` for the main workflow's,
+    `<workflow>/@event:<name>` for a child workflow's. For each workflow: the declared
+    events with `collect=True`, then the Stateous events of its `collect` section."""
+    found: list[str] = []
+    for prefix, body in _bodies(document):
+        names = [name for name, spec in _events_of(body).items() if spec.get("collect")]
+        names += list(cast("dict[str, Any]", body.get("collect", {})))
+        found += [
+            f"{EVENT_PREFIX}{name}" if prefix is None else _claim(prefix, name) for name in names
+        ]
+    return found
+
+
+def generate_collector_stub(document: dict[str, Any], claim: str) -> str:
+    """A collector file for one collected event: typed, labelled, and not yet doing
+    anything. An event of a child workflow is named `<workflow>/@event:<event>`, as a
+    claim names it."""
+    workflow, _, own = claim.rpartition("/")
+    event = own.removeprefix(EVENT_PREFIX)
+    children = cast("dict[str, dict[str, Any]]", document.get("workflows", {}))
+    body = children.get(workflow) if workflow else document
+    if body is None or claim not in collector_names(document):
+        raise CodegenError(f"the workflow {document['workflow']!r} collects no {claim!r}")
+    spec = _events_of(body).get(event, {})
+    if event in OWN_EVENTS:
+        payload: str | None = _OWN_MODELS[event].name
+    else:
+        payload = cast("str | None", spec.get("payload"))
+    namespace = f"{_identifier(workflow)}." if workflow else ""
+    function = _identifier(event)
+    context = cast("str | None", body.get("context"))
+    ctx_type = f"{context}Context" if context is not None else "Context"
+    from_stateous = "on_event" if context is not None else "Context, on_event"
+    from_contract = [
+        *sorted(name for name in (payload, ctx_type) if name and name != "Context"),
+        "events",
+    ]
+    message = json.dumps(f"do the work of {claim!r} here")
+    lines = [
+        f'"""The collector of `{event}` in the `{workflow or document["workflow"]}` workflow."""',
+        "",
+        f"from stateous import {from_stateous}",
+        "",
+        f"from contract import {', '.join(from_contract)}",
+        "",
+        "",
+        f"@on_event(events.{namespace}{function})",
+        f"def {function}(ctx: {ctx_type}, payload: {payload or 'None'}) -> None:",
+        '    # Read and write the context: ctx["key"], ctx["key"] = value.',
+        "    # Return None: a collector does not move the token.",
+        f"    raise NotImplementedError({message})",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def routine_states(document: dict[str, Any]) -> list[str]:
     """The states that have a routine, as a supervisor names them in a claim: the main
     workflow's as `<state>`, then each child workflow's as `<workflow>/<state>`. A
@@ -191,6 +277,26 @@ def _bodies(document: dict[str, Any]) -> list[Body]:
     return found
 
 
+def _claim(workflow: str, event: str) -> str:
+    return f"{workflow}/{EVENT_PREFIX}{event}"
+
+
+def _own_used(body: dict[str, Any]) -> set[str]:
+    """The Stateous events that a workflow uses: it has a transition on one, or collects it."""
+    used = {str(edge["on"]) for edge in body.get("transitions", []) if edge.get("on") in OWN_EVENTS}
+    return used | set(cast("dict[str, Any]", body.get("collect", {})))
+
+
+def _collected_lines(names: list[str]) -> list[str]:
+    """`__collected__ = (...)`, on one line when it fits in 100 characters, else one name
+    for each line, as ruff formats a tuple."""
+    quoted = [json.dumps(name) for name in names]
+    one = f"__collected__ = ({', '.join(quoted)}{',' if len(quoted) == 1 else ''})"
+    if len(one) <= 100:
+        return [one]
+    return ["__collected__ = (", *(f"    {name}," for name in quoted), ")"]
+
+
 def _states_of(body: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return cast("dict[str, dict[str, Any]]", body["states"])
 
@@ -204,7 +310,7 @@ def _namespaces(document: dict[str, Any]) -> None:
     not be the name of another child, or of an event or a state of the main workflow."""
     children = list(cast("dict[str, Any]", document.get("workflows", {})))
     _unique("child workflow", children)
-    main = [*_events_of(document)]
+    main = [*_events_of(document), *sorted(_own_used(document))]
     main += [name for name, spec in _states_of(document).items() if "parallel" not in spec]
     taken = {_identifier(name): name for name in main}
     for child in children:
@@ -222,12 +328,15 @@ def _event_lines(bodies: list[Body]) -> list[str]:
     blocks: list[list[str]] = []
     for prefix, body in bodies:
         pad = "    " if prefix is None else "        "
+        payloads = {name: spec.get("payload", "None") for name, spec in _events_of(body).items()}
+        payloads |= {name: _OWN_MODELS[name].name for name in OWN_EVENTS if name in _own_used(body)}
         classes = [
             [
-                f"{pad}class {_identifier(name)}(Occurrence[{spec.get('payload', 'None')}]):",
+                f"{pad}class {_identifier(name)}(Occurrence[{payload}]):",
                 f"{pad}    name = {json.dumps(name)}",
+                *([] if prefix is None else [f"{pad}    workflow = {json.dumps(prefix)}"]),
             ]
-            for name, spec in _events_of(body).items()
+            for name, payload in payloads.items()
         ]
         if prefix is None:
             blocks += classes

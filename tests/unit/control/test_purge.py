@@ -63,8 +63,8 @@ def a_family_that_did_everything(engine: Engine) -> None:
     engine.fire(TOP, "done", None)
     grant = engine.claim("box", ["security/triage"], request="r-1")
     assert grant is not None
-    engine.note(grant.task, "free text about the customer")
-    engine.set_memory(grant.task, "draft", {"text": "private"})
+    engine.note(grant.task, "free text about the customer", supervisor="box")
+    engine.set_memory(grant.task, "draft", {"text": "private"}, supervisor="box")
     timer = Schedule(event="lgtm", payload=None, after="1d")
     engine.report(grant.task, Outcome(kind="waiting", schedules=(timer,)), supervisor="box")
     engine.cancel(TOP)
@@ -236,7 +236,7 @@ def test_the_check_runs_under_the_lock_and_a_refusal_deletes_nothing() -> None:
     engine.cancel("T-1")
     seen: list[dict[str, str]] = []
 
-    def refuse(labels: dict[str, str]) -> None:
+    def refuse(labels: dict[str, str], token: str, state: str | None, holder: str | None) -> None:
         seen.append(labels)
         raise PermissionError("no")
 

@@ -64,13 +64,22 @@ class CallingTransport:
             raise Refused("unexpected", "the heartbeat answer has no list of lost tasks")
         return [int(task) for task in cast("list[Any]", lost)]
 
-    async def note(self, task: int, text: str, *, attempt: int) -> None:
+    async def note(self, task: int, text: str, *, attempt: int, supervisor: str) -> None:
         """One line of progress."""
-        await self._call(Call("note", {"task": task, "text": text, "attempt": attempt}))
+        args = {"task": task, "text": text, "attempt": attempt, "supervisor": supervisor}
+        await self._call(Call("note", args))
 
-    async def set_memory(self, task: int, key: str, value: Any, *, attempt: int) -> None:
+    async def set_memory(
+        self, task: int, key: str, value: Any, *, attempt: int, supervisor: str
+    ) -> None:
         """Save one key of the routine's memory."""
-        args = {"task": task, "key": key, "value": value, "attempt": attempt}
+        args = {
+            "task": task,
+            "key": key,
+            "value": value,
+            "attempt": attempt,
+            "supervisor": supervisor,
+        }
         await self._call(Call("set_memory", args))
 
     async def aclose(self) -> None:

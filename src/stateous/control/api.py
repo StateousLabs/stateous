@@ -10,10 +10,12 @@ runs on a thread from the pool."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from sqlalchemy.exc import OperationalError
 from starlette.applications import Starlette
@@ -38,6 +40,8 @@ from stateous.control.errors import (
     InvalidContext,
     InvalidPayload,
     InvalidTokenId,
+    NoHolder,
+    NoHolderLost,
     TaskNotFound,
     TaskNotHeld,
     TokenLive,
@@ -45,6 +49,7 @@ from stateous.control.errors import (
     TokenNotFound,
 )
 from stateous.control.plane import ControlPlane
+from stateous.control.views import Holder, LockState, ReleaseAll
 from stateous.control.waiting import WaitingClaims
 from stateous.model.wire import Outcome, TaskGrant, WireError
 
@@ -77,8 +82,17 @@ class Served(Protocol):
     def lost(self) -> bool: ...
 
     def on_task_ready(
-        self, callback: Callable[[str, Mapping[str, str]], None]
+        self,
+        callback: Callable[[str, Mapping[str, str], str | None], None],
+        *,
+        reserved: Literal[True],
     ) -> Callable[[], None]: ...
+
+    def holder_for(self, supervisor: str) -> str: ...
+
+    def holder(self, holder: str) -> Holder: ...
+
+    def lock(self, name: str, key: str) -> LockState: ...
 
     def start(
         self,
@@ -123,6 +137,18 @@ class Served(Protocol):
 
     def purge(self, token: str) -> Purged: ...
 
+    def reset_counts(
+        self, token: str, events: Sequence[str], *, key: str | None = None
+    ) -> Token: ...
+
+    def release_holder(self, token: str, at: datetime | None = None) -> Token: ...
+
+    def cancel_release(self, token: str) -> Token: ...
+
+    def release_all(
+        self, holder: str, *, labels: Mapping[str, str] | None = None
+    ) -> ReleaseAll: ...
+
     def claim(
         self,
         supervisor: str,
@@ -137,17 +163,34 @@ class Served(Protocol):
         task: int,
         outcome: Outcome,
         *,
-        supervisor: str | None = None,
+        supervisor: str,
         attempt: int | None = None,
     ) -> Fired: ...
 
     def heartbeat(self, supervisor: str, tasks: Collection[int]) -> list[int]: ...
 
-    def note(self, task: int, text: str, *, attempt: int | None = None) -> None: ...
+    def note(
+        self, task: int, text: str, *, supervisor: str, attempt: int | None = None
+    ) -> None: ...
 
     def set_memory(
-        self, task: int, key: str, value: Any, *, attempt: int | None = None
+        self, task: int, key: str, value: Any, *, supervisor: str, attempt: int | None = None
     ) -> None: ...
+
+
+@dataclass(frozen=True)
+class Serve:
+    """What an `--app` function of `stateous serve` returns, to name the caller of each
+    HTTP request or to serve only the supervisor routes. These are the `caller` and
+    `routes` options of `create_app`. Without a `caller`, each request reaches the
+    authorizer as `None`."""
+
+    plane: ControlPlane
+    """The control plane to serve."""
+    caller: Callable[[Request], object] | None = None
+    """Gives the caller of a request to the authorizer, for example from a header."""
+    routes: Literal["all", "tasks"] = "all"
+    """`"all"`, or `"tasks"` for the routes of a supervisor only."""
 
 
 def create_app(
@@ -155,12 +198,16 @@ def create_app(
     *,
     waiting: WaitingClaims | None = None,
     caller: Callable[[Request], object] | None = None,
+    routes: Literal["all", "tasks"] = "all",
 ) -> Starlette:
     """The API over one control plane. It has no clock: `stateous serve` runs the clock.
     `waiting` holds the claims that wait for a task; `serve` closes it when it stops,
     so they answer at once. `caller(request)` gives the caller of each request to the
     control plane's authorizer, for example a user id from a header that a gateway
-    checked; it needs a `ControlPlane`."""
+    checked; it needs a `ControlPlane`. `routes="tasks"` serves only the routes of a
+    supervisor: claim, heartbeat, report, note, memory and health."""
+    if routes not in ("all", "tasks"):
+        raise ValueError(f"routes is 'all' or 'tasks', not {routes!r}")
     engine = served
     on = _Callers(served, caller).of
     document = engine.document
@@ -168,7 +215,7 @@ def create_app(
     if waiting is None:
         waiting = WaitingClaims()
     if waiting.subscribe is None:
-        waiting.subscribe = engine.on_task_ready
+        waiting.subscribe = functools.partial(engine.on_task_ready, reserved=True)
 
     async def start(request: Request) -> Response:
         body = await body_of(request)
@@ -237,6 +284,48 @@ def create_app(
         purged = await run_in_threadpool(lambda: on(request).purge(token))
         return JSONResponse({"token": purged.token, "purged": purged.purged})
 
+    async def reset_counts(request: Request) -> Response:
+        token: str = request.path_params["token"]
+        body = await body_of(request)
+        events = _names(body.get("events"))
+        key = request.headers.get("idempotency-key")
+        if key is not None:
+            _check_key(key)
+        reset = await run_in_threadpool(lambda: on(request).reset_counts(token, events, key=key))
+        return JSONResponse(token_json(reset))
+
+    async def release(request: Request) -> Response:
+        token: str = request.path_params["token"]
+        body = await body_of(request)
+        at = _release_time(body.get("at"))
+        released = await run_in_threadpool(lambda: on(request).release_holder(token, at))
+        return JSONResponse(token_json(released))
+
+    async def cancel_release(request: Request) -> Response:
+        token: str = request.path_params["token"]
+        kept = await run_in_threadpool(lambda: on(request).cancel_release(token))
+        return JSONResponse(token_json(kept))
+
+    async def release_all(request: Request) -> Response:
+        name: str = request.path_params["holder"]
+        body = await body_of(request)
+        labels = check_labels(body.get("labels"))
+        result = await run_in_threadpool(lambda: on(request).release_all(name, labels=labels))
+        return JSONResponse(result.to_json())
+
+    async def holder_view(request: Request) -> Response:
+        name: str = request.path_params["holder"]
+        view = await run_in_threadpool(lambda: on(request).holder(name))
+        return JSONResponse(view.to_json())
+
+    async def lock_view(request: Request) -> Response:
+        name: str = request.path_params["name"]
+        key = request.query_params.get("key")
+        if key is None:
+            raise Problem(422, "give the lock key: ?key=...", "invalid_argument")
+        view = await run_in_threadpool(lambda: on(request).lock(name, key))
+        return JSONResponse(view.to_json())
+
     async def workflow(request: Request) -> Response:
         return JSONResponse(document)
 
@@ -257,7 +346,8 @@ def create_app(
         if wait == 0:
             grant = await run_in_threadpool(claimed)
         else:
-            with waiting.waiting(states, labels) as ready:
+            holder = await run_in_threadpool(lambda: on(request).holder_for(supervisor))
+            with waiting.waiting(states, labels, holder=holder) as ready:
                 grant = await run_in_threadpool(claimed)
                 if grant is None and await _woken(ready, request, wait):
                     grant = await run_in_threadpool(claimed)
@@ -268,8 +358,8 @@ def create_app(
     async def report(request: Request) -> Response:
         task = _task(request)
         body = await body_of(request)
-        named = body.pop("supervisor", None)
-        supervisor = None if named is None else checks.supervisor_name(named)
+        supervisor = checks.required_supervisor(body)
+        body.pop("supervisor")
         outcome = Outcome.from_json(body)
         fired = await run_in_threadpool(
             lambda: on(request).report(task, outcome, supervisor=supervisor)
@@ -286,21 +376,35 @@ def create_app(
     async def note(request: Request) -> Response:
         task = _task(request)
         body = await body_of(request)
+        supervisor = checks.required_supervisor(body)
         text, attempt = checks.note_text(body.get("text")), checks.attempt(body.get("attempt"))
-        await run_in_threadpool(lambda: on(request).note(task, text, attempt=attempt))
+        await run_in_threadpool(
+            lambda: on(request).note(task, text, supervisor=supervisor, attempt=attempt)
+        )
         return Response(status_code=204)
 
     async def memory(request: Request) -> Response:
         task = _task(request)
         body = await body_of(request)
+        supervisor = checks.required_supervisor(body)
         key = checks.name(body.get("key"), "key", code="invalid_payload")
         if "value" not in body:
             raise Problem(422, "memory needs a 'value'; null deletes the key", "invalid_body")
         value, attempt = body["value"], checks.attempt(body.get("attempt"))
-        await run_in_threadpool(lambda: on(request).set_memory(task, key, value, attempt=attempt))
+        await run_in_threadpool(
+            lambda: on(request).set_memory(task, key, value, supervisor=supervisor, attempt=attempt)
+        )
         return Response(status_code=204)
 
-    routes = [
+    task_routes = [
+        Route("/health", health_check, methods=["GET"]),
+        Route("/tasks/claim", claim, methods=["POST"]),
+        Route("/tasks/heartbeat", heartbeat, methods=["POST"]),
+        Route("/tasks/{task:int}/report", report, methods=["POST"]),
+        Route("/tasks/{task:int}/note", note, methods=["POST"]),
+        Route("/tasks/{task:int}/memory", memory, methods=["PUT"]),
+    ]
+    all_routes = [
         Route("/tokens", start, methods=["POST"]),
         Route("/tokens", list_tokens, methods=["GET"]),
         Route("/tokens/{token}", get_token, methods=["GET"]),
@@ -310,16 +414,17 @@ def create_app(
         Route("/tokens/{token}/resume", steer("resume"), methods=["POST"]),
         Route("/tokens/{token}/cancel", steer("cancel"), methods=["POST"]),
         Route("/tokens/{token}/purge", purge, methods=["POST"]),
+        Route("/tokens/{token}/counts/reset", reset_counts, methods=["POST"]),
+        Route("/tokens/{token}/release", release, methods=["POST"]),
+        Route("/tokens/{token}/release", cancel_release, methods=["DELETE"]),
+        Route("/holders/{holder:path}/release-all", release_all, methods=["POST"]),
+        Route("/holders/{holder:path}", holder_view, methods=["GET"]),
+        Route("/locks/{name}", lock_view, methods=["GET"]),
         Route("/workflow", workflow, methods=["GET"]),
-        Route("/health", health_check, methods=["GET"]),
-        Route("/tasks/claim", claim, methods=["POST"]),
-        Route("/tasks/heartbeat", heartbeat, methods=["POST"]),
-        Route("/tasks/{task:int}/report", report, methods=["POST"]),
-        Route("/tasks/{task:int}/note", note, methods=["POST"]),
-        Route("/tasks/{task:int}/memory", memory, methods=["PUT"]),
+        *task_routes,
     ]
     return Starlette(
-        routes=routes,
+        routes=task_routes if routes == "tasks" else all_routes,
         middleware=[
             Middleware(NotServing, served=engine),
             Middleware(BodyLimit, limit=MAX_BODY),
@@ -365,6 +470,8 @@ def token_json(token: Token) -> dict[str, Any]:
         out["parent"] = token.parent
     if token.labels:
         out["labels"] = token.labels
+    out["holder"] = token.holder
+    out["locks"] = token.locks
     return out
 
 
@@ -410,6 +517,14 @@ def _object(value: Any, what: str, code: str) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         raise Problem(422, f"'{what}' must be a JSON object, or null", code)
     return cast("dict[str, Any]", value)
+
+
+def _names(value: object) -> list[str]:
+    """The `events` of a count reset: a JSON list of names. The engine checks the rest."""
+    items = cast("list[object]", value) if isinstance(value, list) else None
+    if items is None or not all(isinstance(item, str) for item in items):
+        raise Problem(422, "'events' is a list of event names", "invalid_argument")
+    return cast("list[str]", items)
 
 
 def _limit(value: str | None) -> int:
@@ -460,6 +575,23 @@ async def body_of(request: Request) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise Problem(422, "the body must be a JSON object", "invalid_body")
     return cast("dict[str, Any]", body)
+
+
+def _release_time(value: object) -> datetime | None:
+    """The `at` of a release: None, or an ISO 8601 time with a zone."""
+    if value is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        moment = None
+    if moment is None or moment.tzinfo is None:
+        raise Problem(
+            422,
+            "'at' is a time with a zone, such as 2026-12-07T09:00:00Z, or null",
+            "invalid_argument",
+        )
+    return moment
 
 
 def read_json(raw: bytes) -> Any:
@@ -644,6 +776,8 @@ _HANDLERS: dict[Any, Handler] = {
     InvalidTokenId: _answer(422),
     EventNotAllowed: _answer(409),
     TokenNotActive: _answer(409),
+    NoHolder: _answer(409),
+    NoHolderLost: _answer(409),
     TokenLive: _answer(409),
     ChildToken: _answer(409),
     TaskNotFound: _answer(404),

@@ -90,10 +90,18 @@ class Retrying:
         return await self._until_answered(lambda: self.transport.heartbeat(supervisor, tasks), stop)
 
     async def note(
-        self, task: int, text: str, *, attempt: int, stop: asyncio.Event | None = None
+        self,
+        task: int,
+        text: str,
+        *,
+        attempt: int,
+        supervisor: str,
+        stop: asyncio.Event | None = None,
     ) -> None:
         """One line of progress, for that attempt of the task."""
-        await self._until_answered(lambda: self.transport.note(task, text, attempt=attempt), stop)
+        await self._until_answered(
+            lambda: self.transport.note(task, text, attempt=attempt, supervisor=supervisor), stop
+        )
 
     async def set_memory(
         self,
@@ -102,11 +110,15 @@ class Retrying:
         value: Any,
         *,
         attempt: int,
+        supervisor: str,
         stop: asyncio.Event | None = None,
     ) -> None:
         """Save one key of the routine's memory. `None` deletes the key."""
         await self._until_answered(
-            lambda: self.transport.set_memory(task, key, value, attempt=attempt), stop
+            lambda: self.transport.set_memory(
+                task, key, value, attempt=attempt, supervisor=supervisor
+            ),
+            stop,
         )
 
     async def aclose(self) -> None:

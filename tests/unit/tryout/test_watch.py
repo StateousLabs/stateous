@@ -46,10 +46,12 @@ class Fake:
         self.calls.append("heartbeat")
         return []
 
-    async def note(self, task: int, text: str, *, attempt: int) -> None:
+    async def note(self, task: int, text: str, *, attempt: int, supervisor: str) -> None:
         self.calls.append("note")
 
-    async def set_memory(self, task: int, key: str, value: Any, *, attempt: int) -> None:
+    async def set_memory(
+        self, task: int, key: str, value: Any, *, attempt: int, supervisor: str
+    ) -> None:
         self.calls.append("set_memory")
 
     async def aclose(self) -> None:
@@ -70,7 +72,7 @@ def test_a_note_is_kept_and_counts_as_a_change() -> None:
     watching = Watching(Fake())
     asyncio.run(watching.claim("s", ["work"]))
     before = watching.last_change
-    asyncio.run(watching.note(7, "half done", attempt=2))
+    asyncio.run(watching.note(7, "half done", attempt=2, supervisor="w-1"))
     assert watching.steps[0].notes == ["half done"]
     assert watching.last_change >= before
 
@@ -87,6 +89,7 @@ def test_a_heartbeat_counts_as_a_change() -> None:
     [
         (Outcome("event", event="done", attempt=2), "event done"),
         (Outcome("waiting", attempt=2), "waiting"),
+        (Outcome("done", attempt=2), "done"),
         (Outcome("failed", error="KeyError: 'x'", attempt=2), "failed: KeyError: 'x'"),
     ],
 )
@@ -118,8 +121,8 @@ def test_every_call_goes_to_the_inner_transport() -> None:
         await watching.health()
         await watching.claim("s", ["work"])
         await watching.heartbeat("s", [7])
-        await watching.note(7, "n", attempt=2)
-        await watching.set_memory(7, "k", 1, attempt=2)
+        await watching.note(7, "n", attempt=2, supervisor="w-1")
+        await watching.set_memory(7, "k", 1, attempt=2, supervisor="w-1")
         await watching.report(7, Outcome("waiting", attempt=2), supervisor="s")
         await watching.aclose()
 
@@ -134,7 +137,7 @@ def test_calls_for_an_unknown_task_pass_on() -> None:
 
     async def calls() -> None:
         await watching.claim("s", ["work"])
-        await watching.note(99, "n", attempt=1)
+        await watching.note(99, "n", attempt=1, supervisor="w-1")
         await watching.report(99, Outcome("waiting"), supervisor="s")
 
     asyncio.run(calls())

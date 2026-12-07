@@ -32,6 +32,8 @@ This writes `NAME/flow.py`, `NAME/schemas.py` and `NAME/pyproject.toml`, and com
 
 Read first: `references/how-to/write-a-workflow.md`. As you need them: `references/concepts/guards.md`, `references/concepts/timers.md`, `references/concepts/parallel.md`, `references/concepts/tasks-and-routines.md`.
 
+When one worker must do a task after another, or a machine may go away, use a holder: `same_holder_of`, `on_silence`, `quiet_after`. Read `references/concepts/holders.md`. When an event from outside has no transition in a state and must not be lost, declare a collector with `collect=`. Read `references/concepts/collector.md`. When only one token at a time may use a resource, use a lock with `flow.lock(...)` and `holds=`. Read `references/concepts/locks.md`. A task that runs too long needs `run_limit`: read `references/concepts/timers.md`.
+
 ## Step 3: compile
 
 ```bash
@@ -51,6 +53,8 @@ This writes `contract.py`, one stub for each state with a routine, `stateous.yam
 The supervisor's folder is a Python project of its own. Add each package that the routines import to `NAME-supervisor/pyproject.toml`. Then run `uv sync` in that folder.
 
 Read first: `references/how-to/write-a-routine.md`, `references/concepts/tasks-and-routines.md`, `references/concepts/context-notes-memory.md`. For a routine that runs an agent: `references/concepts/agents.md`. For the names and signatures: `references/reference/python.md`.
+
+A collected event has its own stub, `collect_<event>.py`. Its handler returns nothing: the supervisor reports `done`. Two collectors that rewrite one context key lose a change, so keep such data in notes. Every report, note and memory call names its `supervisor`, and only the holder of a task may make it.
 
 After each change to `flow.py`, compile again. Then run `stateous init supervisor` again: it writes a new `contract.py`, and a stub for each new state.
 
@@ -100,7 +104,11 @@ When a routine blocks the try-out, the script ends itself some time after `--tim
 
 ## Then
 
-To run the workflow for real, run `stateous serve` and `stateous supervise`. Read `references/how-to/run-supervisors.md` and `references/reference/cli.md`. To steer tokens, or to purge a token that ended, read `references/how-to/steer-tokens.md`.
+To run the workflow for real, run `stateous serve` and `stateous supervise`. Read `references/how-to/run-supervisors.md` and `references/reference/cli.md`. To steer tokens, or to purge a token that ended, read `references/how-to/steer-tokens.md`. To release a holder that is gone, read `references/concepts/holders.md`. To start the count of an event again, read `references/concepts/guards.md`.
+
+To limit the tasks that run at once, give the control plane `capacity=` with `Limit` objects, and read `references/concepts/tenancy.md`. To serve a control plane that your own function builds, use `stateous serve --app MODULE:FUNCTION` and read `references/how-to/embed-a-control-plane.md`.
+
+Three complete examples show the features together: `references/examples/deploys.md` (locks, run limits), `references/examples/render-farm.md` (holders, presence, release, the collector) and `references/examples/expense-approval.md` (the collector, `reset_counts`, the authorizer target). Read the one that is closest to the developer's workflow.
 
 ## All the reference pages
 
@@ -110,6 +118,9 @@ To run the workflow for real, run `stateous serve` and `stateous supervise`. Rea
 - `references/concepts/data.md`: Where data goes.
 - `references/concepts/two-sides.md`: The two sides.
 - `references/concepts/tasks-and-routines.md`: Tasks and routines.
+- `references/concepts/holders.md`: Holders.
+- `references/concepts/collector.md`: The event collector.
+- `references/concepts/locks.md`: Locks.
 - `references/concepts/guards.md`: Guards.
 - `references/concepts/timers.md`: Timers and timeouts.
 - `references/concepts/context-notes-memory.md`: Context, notes and memory.
@@ -130,6 +141,9 @@ To run the workflow for real, run `stateous serve` and `stateous supervise`. Rea
 - `references/how-to/embed-a-control-plane.md`: Embed a control plane.
 - `references/how-to/write-a-transport.md`: Write a transport.
 - `references/how-to/run-replicas.md`: Run replicas.
+- `references/examples/deploys.md`: Example: deploys.
+- `references/examples/render-farm.md`: Example: render-farm.
+- `references/examples/expense-approval.md`: Example: expense-approval.
 - `references/inside/words.md`: The words inside.
 - `references/inside/event-graph.md`: The event graph.
 - `references/inside/workflows.md`: The internal workflows.

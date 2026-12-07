@@ -64,7 +64,7 @@ pip install "stateous[phd]"     # or: uv add "stateous[phd]"
 
 From a copy of the Stateous repository, use `uv add --editable path/to/stateous --extra phd`.
 
-Without PHD, the supervisor cannot import a routine that imports `phd`, and it does not start. Then remove that routine, and report its state from outside, as [Try it on one computer](../how-to/run-supervisors.md#try-it-on-one-computer) shows for `coding`.
+Without PHD, the supervisor cannot import a routine that imports `phd`, and it does not start. Then remove that routine, and fire its event on the token, as [Try it on one computer](../how-to/run-supervisors.md#try-it-on-one-computer) shows for `coding`.
 
 PHD needs a stack and credentials for each run. `phd.Stack.load("stacks/dev")` loads the agent's stack folder: its identity, skills and tools. The path is relative to the folder where the supervisor runs. `phd.Credentials.from_host("claude")` uses the login of the supervisor's computer. The PHD documentation tells how to write a stack.
 
@@ -77,6 +77,12 @@ PHD needs a stack and credentials for each run. `phd.Stack.load("stacks/dev")` l
 - `event.summary` is one line for a `message`, `tool_call` or `tool_result` event. For other events, it is `""`.
 - `result.error.kind` is one of `phd.ERROR_KINDS`. Use the kind, not the message.
 - `Spec.cwd` must be a folder that exists. If it does not exist, PHD refuses the spec (`CwdNotFound`).
+
+### Holders of agent routines
+
+An agent routine runs in a supervisor, so its task is held by that supervisor's name. To hold it under another name, for example one for each user, give the control plane a `holder_of`. See [Holders](holders.md).
+
+A long agent run keeps its contact through heartbeats. The supervisor sends one every 30 seconds, and each is contact. So a holder with a running agent is not quiet. A holder whose task waits sends no heartbeat. Its claims keep the contact. See [Holders](holders.md#presence-is-the-holder-still-there).
 
 ### Sessions, crashes and retries
 

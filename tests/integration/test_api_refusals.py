@@ -32,8 +32,20 @@ TESTS = {"payload": {"passed": 1, "failed": 0}}
 CASES: list[tuple[str, str, dict[str, Any], int, str]] = [
     ("GET", "/tokens/NOPE", {}, 404, "token_not_found"),
     ("GET", "/tokens/NOPE/history", {}, 404, "token_not_found"),
-    ("POST", "/tasks/999999/note", {"json": {"text": "x"}}, 404, "task_not_found"),
-    ("POST", f"/tasks/{BIG_TASK}/note", {"json": {"text": "x"}}, 404, "task_not_found"),
+    (
+        "POST",
+        "/tasks/999999/note",
+        {"json": {"text": "x", "supervisor": "box-1"}},
+        404,
+        "task_not_found",
+    ),
+    (
+        "POST",
+        f"/tasks/{BIG_TASK}/note",
+        {"json": {"text": "x", "supervisor": "box-1"}},
+        404,
+        "task_not_found",
+    ),
     ("GET", "/nothing", {}, 404, "not_found"),
     ("GET", "/tokens/T-1/pause", {}, 405, "method_not_allowed"),
     ("POST", "/tokens", {"content": b"{"}, 400, "bad_request"),
@@ -52,17 +64,23 @@ CASES: list[tuple[str, str, dict[str, Any], int, str]] = [
     (
         "POST",
         "/tasks/{task}/note",
-        {"json": {"text": "x", "attempt": 0}},
+        {"json": {"text": "x", "attempt": 0, "supervisor": "box-1"}},
         422,
         "invalid_argument",
     ),
     ("POST", "/tokens", {"json": {"token": "T-3", "context": {}}}, 422, "invalid_context"),
     ("POST", "/tokens", {"json": {"token": "T-3", "context": [1]}}, 422, "invalid_context"),
-    ("POST", "/tasks/{task}/note", {"json": {"text": " "}}, 422, "invalid_payload"),
+    (
+        "POST",
+        "/tasks/{task}/note",
+        {"json": {"text": " ", "supervisor": "box-1"}},
+        422,
+        "invalid_payload",
+    ),
     (
         "PUT",
         "/tasks/{task}/memory",
-        {"json": {"key": "k" * 129, "value": 1}},
+        {"json": {"key": "k" * 129, "value": 1, "supervisor": "box-1"}},
         422,
         "invalid_payload",
     ),
@@ -77,8 +95,20 @@ CASES: list[tuple[str, str, dict[str, Any], int, str]] = [
     ("POST", "/tokens", {"json": {"token": "bad id"}}, 422, "invalid_token_id"),
     ("POST", "/tokens", {"json": {"token": 7}}, 422, "invalid_token_id"),
     ("POST", "/tokens", {"content": b"[1, 2]"}, 422, "invalid_body"),
-    ("POST", "/tasks/{task}/report", {"json": {"kind": "nope"}}, 422, "invalid_body"),
-    ("PUT", "/tasks/{task}/memory", {"json": {"key": "k"}}, 422, "invalid_body"),
+    (
+        "POST",
+        "/tasks/{task}/report",
+        {"json": {"kind": "nope", "supervisor": "box-1"}},
+        422,
+        "invalid_body",
+    ),
+    (
+        "PUT",
+        "/tasks/{task}/memory",
+        {"json": {"key": "k", "supervisor": "box-1"}},
+        422,
+        "invalid_body",
+    ),
     ("POST", "/tasks/claim", {"json": {"supervisor": "box-1"}}, 422, "invalid_body"),
     ("POST", "/tasks/heartbeat", {"json": {"supervisor": "box-1"}}, 422, "invalid_body"),
     ("POST", "/tokens/T-1/events/passed", {"json": TESTS}, 409, "event_not_allowed"),
@@ -120,10 +150,12 @@ def test_a_refusal_has_the_code_of_its_row(
 
 def test_a_note_after_the_task_ended_is_task_not_held(http: TestClient) -> None:
     task = prepared(http)
-    reported = http.post(f"/tasks/{task}/report", json={"kind": "event", "event": "done"})
+    reported = http.post(
+        f"/tasks/{task}/report", json={"kind": "event", "event": "done", "supervisor": "box-1"}
+    )
     assert reported.status_code == 200, reported.text
 
-    answer = http.post(f"/tasks/{task}/note", json={"text": "late"})
+    answer = http.post(f"/tasks/{task}/note", json={"text": "late", "supervisor": "box-1"})
 
     assert (answer.status_code, answer.json()["code"]) == (409, "task_not_held")
 
@@ -137,7 +169,9 @@ def test_a_request_for_an_old_attempt_is_attempt_over(http: TestClient) -> None:
 
     late = {"kind": "event", "event": "done", "supervisor": "box-1", "attempt": 1}
     report = http.post(f"/tasks/{task}/report", json=late)
-    note = http.post(f"/tasks/{task}/note", json={"text": "late", "attempt": 1})
+    note = http.post(
+        f"/tasks/{task}/note", json={"text": "late", "attempt": 1, "supervisor": "box-1"}
+    )
 
     assert (report.status_code, report.json()["code"]) == (409, "attempt_over")
     assert (note.status_code, note.json()["code"]) == (409, "attempt_over")

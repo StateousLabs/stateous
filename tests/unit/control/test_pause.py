@@ -1,6 +1,7 @@
 """Pause, resume and cancel: a paused token does not move, and holds its events."""
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -225,13 +226,89 @@ def test_a_final_failure_with_no_error_transition_holds_until_resume_then_fails(
     assert "testing" in engine.history("T-1")[-1].data["reason"]
 
 
+# ── held Stateous events (3.5, R3-4) ─────────────────────────────────────
+
+
+def lost_document() -> dict[str, Any]:
+    """work takes `holder_lost` back to work and `moved` to parked; parked takes neither."""
+    return {
+        "stateous": 1,
+        "workflow": "w",
+        "states": {"work": {"retries": 0}, "parked": {}},
+        "events": {"moved": {}},
+        "transitions": [
+            {"from": "__start__", "to": "work"},
+            {"from": "work", "to": "work", "on": "holder_lost"},
+            {"from": "work", "to": "parked", "on": "moved"},
+        ],
+        "schemas": {},
+    }
+
+
+def test_a_held_holder_lost_that_no_longer_fits_is_dropped_and_the_token_does_not_fail() -> None:
+    engine = new_engine(lost_document())
+    engine.start("T-1", {})
+    grant = engine.claim("h1", ["work"])
+    assert grant is not None
+    engine.pause("T-1")
+    engine.fire("T-1", "moved", None)  # held from outside; the task stays claimed
+
+    assert engine.release_all("h1").released == ("T-1",)  # holder_lost is held too
+
+    token = engine.resume("T-1")
+
+    assert (token.status, token.state) == ("active", "parked")
+    dropped = [e.data for e in engine.history("T-1") if e.kind == "event_dropped"]
+    assert len(dropped) == 1
+    assert dropped[0]["event"] == "holder_lost"
+    assert dropped[0]["reason"] == "no transition for 'holder_lost' from 'parked'"
+    assert "task_cancelled" in kinds(engine, "T-1")  # `moved` cancelled the claimed task
+
+
+def test_a_held_holder_lost_that_two_overlapping_guards_match_is_dropped_not_failed() -> None:
+    doc = lost_document()
+    doc["transitions"] = [t for t in doc["transitions"] if t.get("on") != "holder_lost"]
+    doc["transitions"] += [
+        {"from": "work", "to": "work", "on": "holder_lost", "when": "count('holder_lost') >= 0"},
+        {"from": "work", "to": "parked", "on": "holder_lost", "when": "count('holder_lost') >= 1"},
+    ]  # a hand-made graph file: the compiler refuses guards that can both hold
+    engine = new_engine(doc)
+    engine.start("T-1", {})
+    assert engine.claim("h1", ["work"]) is not None
+    engine.pause("T-1")
+    assert engine.release_all("h1").released == ("T-1",)
+
+    token = engine.resume("T-1")
+
+    assert (token.status, token.state) == ("active", "work")
+    [dropped] = [e for e in engine.history("T-1") if e.kind == "event_dropped"]
+    assert dropped.data["event"] == "holder_lost"
+    assert "matched more than one guard" in dropped.data["reason"]
+
+
+def test_error_timeout_and_joined_still_fail_the_token_when_they_cannot_apply() -> None:
+    """GUARD TEST: passes before and after the change (plan review M33)."""
+    engine = started()
+    engine.fire("T-1", "done", None)  # testing: retries=0, no transition on error
+    grant = claimed(engine)
+    engine.pause("T-1")
+    engine.report(grant.task, Outcome(kind="failed", error="x"), supervisor="box-1")
+
+    token = engine.resume("T-1")
+
+    assert token.status == "failed"
+    kinds_seen = kinds(engine, "T-1")
+    assert "event_dropped" in kinds_seen
+    assert kinds_seen.index("event_dropped") < kinds_seen.index("failed")
+
+
 # ── cancelling ───────────────────────────────────────────────────────────
 
 
 def test_a_cancelled_token_stops_its_task_and_forgets_its_memory() -> None:
     engine = started()
     grant = claimed(engine)
-    engine.set_memory(grant.task, "dev", "s-1")
+    engine.set_memory(grant.task, "dev", "s-1", supervisor="box-1")
 
     token = engine.cancel("T-1")
 

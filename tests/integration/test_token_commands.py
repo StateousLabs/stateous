@@ -6,6 +6,7 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from stateous.cli.main import app
+from stateous.cli.tokens import entry_line
 
 runner = CliRunner()
 
@@ -145,3 +146,26 @@ def test_a_url_with_a_host_that_is_not_valid_is_one_sentence() -> None:
     assert "has a host that is not valid" in result.output
     assert "Traceback" not in result.output
     assert len(result.output.strip().splitlines()) == 1
+
+
+def test_a_silent_task_is_told_in_the_history() -> None:
+    entry = {"seq": 3, "at": "2026-10-06T10:00:00Z", "kind": "task_silent"}
+    data = {"holder": "h1", "attempt": 1}
+
+    assert "kept for h1" in entry_line({**entry, "data": data})
+
+
+def test_stateous_token_reset_counts_resets_the_named_events(served: str) -> None:
+    ok("token", "start", "T-1", '{"repo": "acme/api"}', "--url", served)
+
+    assert ok("token", "reset-counts", "T-1", "failed", "passed", "--url", served) == (
+        "T-1: coding, active\n"
+    )
+    assert ok("token", "reset-counts", "T-1", "failed", "--key", "k", "--url", served)
+    assert ok("token", "reset-counts", "T-1", "failed", "--key", "k", "--url", served)
+
+    shown = ok("token", "show", "T-1", "--url", served).splitlines()
+    resets = [line for line in shown if "counts reset" in line]
+    assert [line.split("counts reset: ")[1] for line in resets] == ["failed, passed", "failed"]
+    refused = run("token", "reset-counts", "T-1", "nope", "--url", served)
+    assert refused.exit_code != 0

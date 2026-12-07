@@ -86,6 +86,8 @@ class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         Index("tasks_queue", "status", "state"),
+        Index("tasks_holder", "holder"),
+        Index("tasks_reserved", "reserved_for"),
         # SQLite would give a deleted row's id again. A purge deletes tasks, and a
         # supervisor can still report on one: a task id must never repeat.
         {"sqlite_autoincrement": True},
@@ -96,13 +98,28 @@ class Task(Base):
     state: Mapped[str] = mapped_column(String(64))
     visit: Mapped[int]
     status: Mapped[str] = mapped_column(String(16))
-    """queued · claimed · waiting · done · failed · cancelled"""
+    """queued · claimed · waiting · reserved · lock_wait · done · failed · cancelled"""
     attempt: Mapped[int] = mapped_column(default=0)
     """How many times a supervisor claimed the task."""
     claimed_by: Mapped[str | None] = mapped_column(String(256), default=None)
     lease_until: Mapped[datetime | None] = mapped_column(default=None)
     """While a supervisor holds the task: when it is lost unless a heartbeat renews it."""
     queued_at: Mapped[datetime]
+    holder: Mapped[str | None] = mapped_column(String(256), default=None)
+    """Who holds the task: the holder of the supervisor that claimed it. It stays
+    when the task is done."""
+    claimed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the current claim began."""
+    reserved_for: Mapped[str | None] = mapped_column(String(256), default=None)
+    """The holder that only may claim the task, while it is reserved."""
+    failures: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    """How many times the task failed, which is what a state's `retries` counts."""
+    kind: Mapped[str] = mapped_column(String(16), default="state", server_default="state")
+    """state · collect"""
+    event: Mapped[str | None] = mapped_column(String(64), default=None)
+    """A collect task: the event that it collects."""
+    payload: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+    """A collect task: the payload of that event."""
 
 
 class Timer(Base):
@@ -123,7 +140,7 @@ class Timer(Base):
     status: Mapped[str] = mapped_column(String(16))
     """pending · fired · cancelled"""
     kind: Mapped[str] = mapped_column(String(16))
-    """timeout · timer"""
+    """timeout · timer · run_limit · release"""
 
 
 class Memory(Base):
@@ -226,3 +243,65 @@ class StartKey(Base):
     key: Mapped[str] = mapped_column(String(256), primary_key=True)
     token: Mapped[str] = mapped_column(String(256))
     """The token's key."""
+
+
+class Holder(Base):
+    """A holder of tasks, once for all scopes, and when its supervisor last made contact."""
+
+    __tablename__ = "holders"
+
+    holder: Mapped[str] = mapped_column(String(256), primary_key=True)
+    last_contact: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class QuietMark(Base):
+    """A token told that its holder is quiet, in the current absence. Deleted when the
+    holder is back."""
+
+    __tablename__ = "quiet_marks"
+
+    holder: Mapped[str] = mapped_column(String(256), primary_key=True)
+    token: Mapped[str] = mapped_column(String(256), primary_key=True)
+    since: Mapped[datetime]
+
+
+class Lock(Base):
+    """A lock of a lock key, and the token that holds it."""
+
+    __tablename__ = "locks"
+
+    scope: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key: Mapped[str] = mapped_column(String(256), primary_key=True)
+    token: Mapped[str] = mapped_column(String(256))
+    """The token that holds the lock."""
+    since: Mapped[datetime]
+
+
+class LockWait(Base):
+    """A token that waits for a lock, in the order of `id`."""
+
+    __tablename__ = "lock_queue"
+    __table_args__ = (
+        Index("lock_queue_key", "scope", "name", "key", "id"),
+        Index("lock_queue_token", "token"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(64))
+    key: Mapped[str] = mapped_column(String(256))
+    token: Mapped[str] = mapped_column(String(256))
+    at: Mapped[datetime]
+
+
+class ReleasedHolder(Base):
+    """A holder that `release_all` released, for the labels given. The holder's next
+    claim in that scope deletes the row."""
+
+    __tablename__ = "released_holders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    holder: Mapped[str] = mapped_column(String(256), index=True)
+    labels: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    at: Mapped[datetime]

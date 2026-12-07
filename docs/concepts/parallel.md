@@ -134,3 +134,4 @@ Each child gets `repo` and `branch` from the parent's context. For a token `TICK
 - [Guards](guards.md): the guard language.
 - [Pause, resume and cancel](pause-resume-cancel.md): steering, and the order of held events.
 - [Write a workflow](../how-to/write-a-workflow.md): declare the child workflows in `flow.py`.
+- [Example: render-farm](../examples/render-farm.md): a job that runs two shards as child tokens.

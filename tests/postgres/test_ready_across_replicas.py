@@ -8,14 +8,17 @@ from collections.abc import Mapping
 from typing import Any
 
 import httpx2
+import pytest
 from sqlalchemy import create_engine, text
 
 from stateous import ControlPlane
 from stateous.control.api import create_app
 from stateous.control.store.store import database_url
+from stateous.model.wire import Outcome
 
 from ..conftest import fresh_postgres_database, needs_postgres
 from ..unit.control.support import TICKET, sdlc
+from ..unit.control.test_holders import review_document
 
 pytestmark = needs_postgres
 
@@ -123,3 +126,34 @@ def test_long_labels_on_replicas_still_work_and_are_heard() -> None:
         second.close()
 
     assert heard == [labels]
+
+
+@pytest.mark.parametrize("long_labels", [False, True])
+def test_a_task_reserved_for_a_holder_is_heard_with_its_holder_on_another_replica(
+    long_labels: bool,
+) -> None:
+    url = fresh_postgres_database()
+    flow = review_document()
+    first = ControlPlane(flow, database=url, namespace="flow", migrate=True, exclusive=False)
+    second = ControlPlane(flow, database=url, namespace="flow", migrate=True, exclusive=False)
+    labels = {f"k{n}": "é" * 256 for n in range(16)} if long_labels else {}  # over 8000 bytes
+    heard: list[tuple[str, str | None]] = []
+    second.on_task_ready(lambda state, found, holder: heard.append((state, holder)), reserved=True)
+    try:
+        first.start("T-1", {}, labels=labels)
+        grant = None
+        for _ in range(100):  # the other replica may read the token's labels: it is busy then
+            grant = first.claim("h1", ["work"])
+            if grant is not None:
+                break
+            time.sleep(0.05)
+        assert grant is not None
+        first.report(grant.task, Outcome(kind="event", event="done"), supervisor="h1")
+        deadline = time.monotonic() + 5
+        while ("review", "h1") not in heard and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        first.close()
+        second.close()
+
+    assert ("review", "h1") in heard

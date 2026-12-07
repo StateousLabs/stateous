@@ -89,6 +89,27 @@ def start_plan(plane: ControlPlane, project: str) -> Token:
     return plane.start(f"plan-{project}", {"project": project})
 ```
 
+### Or let `stateous serve` run your control plane
+
+Put the function that makes the control plane in a module. It sets the database and the options, for example `authorize`, `holder_of` and `capacity`:
+
+```python
+# app.py
+from stateous import ControlPlane
+
+
+def plane() -> ControlPlane:
+    return ControlPlane("build/orders.json", database="sqlite:///orders.db", migrate=True)
+```
+
+Then `cd` into the folder of `app.py` and run:
+
+```bash
+stateous serve --app app:plane
+```
+
+`serve` runs the API and the clock for you, and closes the control plane when it stops. To name the caller of each request, return `Serve(plane, caller=...)` instead. Without a `caller`, every HTTP request reaches the authorizer as `None`, the service. Do not use `--db`, `--namespace` or a graph file with `--app`. `--listen` and `--supervise` work as before.
+
 ## 5. Run more than one workflow
 
 Give each workflow its own namespace. One process can hold many control planes:

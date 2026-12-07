@@ -248,7 +248,13 @@ class FailingSendApi(FakeApi):
         self.error = error
 
     async def note(
-        self, task: int, text: str, *, attempt: int, stop: asyncio.Event | None = None
+        self,
+        task: int,
+        text: str,
+        *,
+        attempt: int,
+        supervisor: str,
+        stop: asyncio.Event | None = None,
     ) -> None:
         raise self.error
 
@@ -337,12 +343,18 @@ class GivingUpApi(FakeApi):
         self.given_up = False
 
     async def note(
-        self, task: int, text: str, *, attempt: int, stop: asyncio.Event | None = None
+        self,
+        task: int,
+        text: str,
+        *,
+        attempt: int,
+        supervisor: str,
+        stop: asyncio.Event | None = None,
     ) -> None:
         if not self.given_up:
             self.given_up = True
             raise GaveUp
-        await super().note(task, text, attempt=attempt, stop=stop)
+        await super().note(task, text, attempt=attempt, supervisor=supervisor, stop=stop)
 
 
 def test_after_a_message_that_stays_the_later_messages_of_its_task_stay_too() -> None:

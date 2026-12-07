@@ -22,9 +22,11 @@ A parallel state with `into=` keeps the data of its join in the context, as `Bra
 
 ## Write a routine
 
-A routine is a function in the supervisor's folder. `@on_state` marks it, `ctx` is its `Context`, and it returns an `Occurrence`. The generated `contract.py` gives the `StateRef` of each state. See [Write a routine](../how-to/write-a-routine.md).
+A routine is a function in the supervisor's folder. `@on_state` marks it, `@on_event` marks the collector of an event, `ctx` is its `Context`, and it returns an `Occurrence`. The generated `contract.py` gives the `StateRef` of each state. See [Write a routine](../how-to/write-a-routine.md).
 
 ::: stateous.on_state
+
+::: stateous.on_event
 
 ::: stateous.Context
     options:
@@ -97,6 +99,22 @@ A program outside uses `Client` to start, fire, read and steer tokens. Each meth
 
 ::: stateous.Purged
 
+`ControlPlane.holder` answers a `Holder`: the last contact of a holder, whether it is quiet, and its tasks. See [Holders](../concepts/holders.md#presence-is-the-holder-still-there).
+
+::: stateous.Holder
+
+::: stateous.TaskRef
+
+`ControlPlane.reset_counts(token, events, key=None)` starts the count of each named event again, and `Client.reset_counts` does the same over HTTP. A reset moves nothing. See [Start a count again](../concepts/guards.md#start-a-count-again).
+
+`ControlPlane.release_holder`, `cancel_release` and `release_all` release a holder from its tasks. `release_all` asks the authorizer once first, with `Target(holder=...)` and no token. A refusal raises `Forbidden` and writes nothing. It answers a `ReleaseAll`. See [Release a holder](../concepts/holders.md#release-a-holder).
+
+::: stateous.ReleaseAll
+
+`ControlPlane.lock` answers a `LockState`: who holds one key of a lock, and who waits. See [Locks](../concepts/locks.md).
+
+::: stateous.LockState
+
 A notice tells your handler of a change. See [Notices](../concepts/notices.md).
 
 ::: stateous.Notice
@@ -131,6 +149,10 @@ Each error of a control plane has `code`, the stable code of its refusal. The HT
 
 ::: stateous.ChildToken
 
+::: stateous.NoHolder
+
+::: stateous.NoHolderLost
+
 ::: stateous.GraphConflict
 
 ::: stateous.HoldLost
@@ -147,7 +169,29 @@ The authorizer is your function. `Action` names what a caller does.
 
 ::: stateous.control.access.Action
 
+::: stateous.control.access.Authorize3
+
+::: stateous.control.access.Authorize4
+
 ::: stateous.control.access.Authorize
+
+A four-parameter authorizer gets a `Target`. It names the token, its state, the holder of the task, and for `start` the id given. See [Tenancy](../concepts/tenancy.md).
+
+::: stateous.Target
+
+`holder_of` names the holder of each task call. It runs just before the call's transaction, so a bad value changes nothing. See [Holders](../concepts/holders.md).
+
+::: stateous.control.access.HolderOf
+
+`capacity` gives the limits of each claim: hard capacity that is never exceeded. See [Tenancy](../concepts/tenancy.md#capacity).
+
+::: stateous.Limit
+
+`Serve` is what the function of `stateous serve --app` may return, instead of a `ControlPlane`. Without a `caller`, every HTTP request reaches the authorizer as `None`, the service.
+
+::: stateous.Serve
+
+::: stateous.control.capacity.Capacity
 
 ::: stateous.NoticesOff
 

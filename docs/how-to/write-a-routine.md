@@ -114,7 +114,7 @@ When the token leaves the state, the supervisor cancels an `async def` routine a
 A routine returns one of these:
 
 - **An event.** The supervisor reports it, and the token moves.
-- **`None`.** The task waits. Someone outside reports the event later, for example a CI job or a person. See [Steer tokens](steer-tokens.md).
+- **`None`.** The task waits. The work goes on outside, for example in a CI job. The event is later reported with the name of the supervisor that holds the task. See [Steer tokens](steer-tokens.md).
 
 This routine starts work outside, and returns `None`:
 
@@ -178,13 +178,39 @@ def code(ctx: TicketContext) -> events.done | events.stuck:
 
 [Agents, with PHD](../concepts/agents.md) shows a full agent routine.
 
-## 7. Run the supervisor
+## 7. Write a collector
+
+A collector is the routine of a collected event. The workflow declares it with `collect=True`, or with `flow.collect(name)` for one of Stateous's events. See [The event collector](../concepts/collector.md).
+
+`stateous init supervisor` writes a stub for it, `collect_<event>.py`. A child workflow's stub is `collect_<workflow>_<event>.py`.
+
+```python
+# collect_answer_noted.py
+from stateous import on_event
+
+from contract import Answer, TicketContext, events
+
+
+@on_event(events.answer_noted)
+def answer_noted(ctx: TicketContext, payload: Answer) -> None:
+    ctx["last_answer"] = payload.text
+```
+
+- Mark the function with `@on_event(events.X)`. Each collected event has at most one collector in the folder.
+- It takes `ctx` and the event's payload. An event with no payload gives `None`.
+- It returns `None`. An event or any other value is a failed attempt, because a collector never moves the token.
+- It can write the context, write notes and set timers. It has no memory: `ctx.memory` is empty, and a write is refused.
+- It can be `def` or `async def`, as a routine.
+
+For one of Stateous's events, the payload is a model of the contract: `HolderQuiet`, `HolderBack` or `RunLimit`.
+
+## 8. Run the supervisor
 
 ```bash
 stateous supervise sdlc-supervisor
 ```
 
-The supervisor imports each file of the folder, and finds the routines. It does not start when the folder has no routine, or two routines for one state. See [Run supervisors](run-supervisors.md).
+The supervisor imports each file of the folder, and finds the routines and collectors. It does not start when the folder has no routine, or two routines for one state. It does not start with an `@on_event` for an event that the contract does not collect. See [Run supervisors](run-supervisors.md).
 
 ## See also
 

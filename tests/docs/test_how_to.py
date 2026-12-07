@@ -9,7 +9,7 @@ import pytest
 
 from .pages import ROOT, page
 
-EXAMPLE_FILE = re.compile(r"\A# (sdlc[\w-]*/\w+\.py)\b")
+EXAMPLE_FILE = re.compile(r"\A# ((?:sdlc|deploys|render-farm|expense-approval)[\w-]*/\w+\.py)\b")
 PYTHON = re.compile(r"```python\n(.*?)```", re.DOTALL)
 
 FACTS: dict[str, list[str]] = {

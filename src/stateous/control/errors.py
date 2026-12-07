@@ -73,6 +73,19 @@ class TokenLive(ControlPlaneError, ValueError):
     code: ClassVar[str] = "token_live"
 
 
+class NoHolder(ControlPlaneError, ValueError):
+    """The token has no task with a holder: there is no one to release."""
+
+    code: ClassVar[str] = "no_holder"
+
+
+class NoHolderLost(ControlPlaneError, ValueError):
+    """The token's current state has no transition on `holder_lost`: a release would
+    not move it."""
+
+    code: ClassVar[str] = "no_holder_lost"
+
+
 class TaskNotHeld(ControlPlaneError, ValueError):
     """The task is not this supervisor's, or no one works on it now (or on the
     attempt that the request names)."""
