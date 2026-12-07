@@ -54,7 +54,7 @@ When a token enters `review`, its task is **reserved** for the holder of the tok
 
 - `same_holder_of` names the state itself, a parallel state, START, END, or a state of another workflow.
 - A path from START reaches the state without passing the named state.
-- The state has `same_holder_of` or `on_silence="wait"`, and no transition on `holder_lost`.
+- The state has `same_holder_of` or `on_silence="wait"`, and no transition on `holder_lost` with no guard. A guard that does not hold would drop the event. The token would keep a lost holder. `otherwise=True` counts as no guard. The graph file is checked the same way when it loads.
 - `on_silence` is not `"retry"` or `"wait"`.
 - The `holder_lost` transitions can loop back through `same_holder_of` states. A transition on `holder_lost` must not lead back into a `same_holder_of` state through other `same_holder_of` states. Else a released holder could make the token move without end.
 
@@ -69,14 +69,14 @@ flow.transition(coding, triage, on="holder_lost")
 
 The default is `on_silence="retry"`: an ended lease is a failed attempt, as in 0.6. With `"wait"`, an ended lease is silence:
 
-- The failures of the task stay as they are. `retries` counts failed reports only.
+- The failures of the task stay as they are. `retries` counts failed reports only. Under `on_silence="retry"`, an ended lease also counts toward `retries`.
 - The task is reserved for its holder. Only that holder can claim it. The next claim is the next attempt, and the grant carries the saved memory and says `"reserved": true`.
 - A report of the old attempt is refused with `attempt_over`.
 - The history shows `task_silent` with the `holder` and the `attempt`.
 - The run limit of the token stops.
 - A holder that was released keeps the reservation. A release ends a reservation only when a `same_holder_of` state is entered, or a lock is granted.
 
-A state with `on_silence="wait"` needs a transition on `holder_lost`, as a state with `same_holder_of` does.
+A state with `on_silence="wait"` needs a transition on `holder_lost` with no guard, as a state with `same_holder_of` does.
 
 ### Presence: is the holder still there?
 
@@ -137,7 +137,7 @@ Sometimes a holder must lose its work: a person leaves a team, or a laptop is go
 | `skipped` | The tokens whose state has no transition on `holder_lost`. They are not changed. |
 | `refused` | The tokens that the authorizer refused `release`. They are not changed. |
 
-The authorizer is asked once for each token. Each token is released in its own transaction, so the call is not atomic across tokens. A task that waits for a lock (`lock_wait`) has no holder, so `release_all` does not reach it.
+The authorizer is asked first, once, with `Target(holder=holder)` and no token. If it refuses, `release_all` raises `Forbidden`: nothing is written and nothing fires. Then it is asked for each token. Each token is released in its own transaction, so the call is not atomic across tokens. A task that waits for a lock (`lock_wait`) has no holder, so `release_all` does not reach it.
 
 When `holder_lost` moves a token, the task is cancelled. The holder's next heartbeat lists it in `lost`.
 

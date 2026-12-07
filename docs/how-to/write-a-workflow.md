@@ -50,7 +50,7 @@ In `flow.py`, make the workflow with `Workflow(name, context=Model)`. Then add t
 | `Workflow(name, context=Model)` | A workflow. `context` is optional. |
 | `flow.state(name, timeout=None, retries=0)` | A state. After `timeout`, the token gets the event `timeout`. A failed task is tried again `retries` times, counted by failures. Then the token gets the event `error`. |
 | `flow.state(name, same_holder_of=state)` | A state whose task is reserved for the holder of the token's latest task of `state`. See [Holders](../concepts/holders.md). |
-| `flow.state(name, on_silence="wait")` | A state where an ended lease is silence, not a failed attempt. The task is reserved for its holder, and the state needs a transition on `holder_lost`. The default is `"retry"`. See [Holders](../concepts/holders.md). |
+| `flow.state(name, on_silence="wait")` | A state where an ended lease is silence, not a failed attempt. The task is reserved for its holder, and the state needs a transition on `holder_lost` with no guard. The default is `"retry"`. See [Holders](../concepts/holders.md). |
 | `flow.state(name, quiet_after="5m")` | A state where the token gets `holder_quiet` when the holder of its task makes no contact for 5 minutes. Without it, the control plane's `quiet_after` holds: 15 minutes. After contact, the token gets `holder_back`. A transition on these events moves the token, so a self-loop cancels the holder's task; leave it out to be told without moving. See [Holders](../concepts/holders.md#presence-is-the-holder-still-there). |
 | `flow.state(name, run_limit="60m")` | A state where each attempt may run 60 minutes, counted from its claim. Then the token gets the event `run_limit`, and the state needs a transition on it. A parallel state takes none. See [Timers and timeouts](../concepts/timers.md). |
 | `flow.state(name, parallel=[wf, ...], join="all", inputs=[keys], timeout=None)` | A parallel state. See [Parallel and nested work](../concepts/parallel.md). |
@@ -154,6 +154,7 @@ These are frequent errors, and what to do:
 | `a path from START reaches it without passing 'Y' (same_holder_of)` | Make each path into the state pass the state `Y` that `same_holder_of` names. |
 | `handle 'run_limit' with a transition or a collector` | Add a transition on `run_limit` to a state that has `run_limit=`, or add `flow.collect("run_limit")`. |
 | `add a transition on 'holder_lost'` | Give a state with `same_holder_of` or `on_silence="wait"` a transition on `holder_lost`. |
+| `add a transition on 'holder_lost' with no guard` | Add one more `holder_lost` transition with no `when`, or with `otherwise=True`. A guard that does not hold would drop the event. |
 | `its holder_lost transitions can loop back through same_holder_of states` | Send `holder_lost` to a state without `same_holder_of`. |
 | `lock 'L': ctx.X is not a string field of Model` | Key a lock only on a context field of type `str`, or on a label. |
 | `one lock name has one key` | Give the lock the same key in each workflow, or give it another name. |

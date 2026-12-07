@@ -123,7 +123,7 @@ Delete a token that ended, and each of its child tokens, for good: their rows in
 
 ### `POST /tokens/{id}/counts/reset`
 
-Start the count of events again, so `count('x')` in a guard counts only the events `x` accepted after the call. The body is `{"events": ["review_failed", ...]}`: a list of 1 to 64 different names. A name is an event of the token's workflow, or one of Stateous's own events except `started`. The answer is the token.
+Start the count of events again, so `count('x')` in a guard counts only the events `x` accepted after the call. The body is `{"events": ["review_failed", ...]}`: a list of 1 to 64 different names. A name is an event of the token's workflow, or one of Stateous's own events. The internal start marker cannot be reset. A workflow event named `started` can. The answer is the token.
 
 The header `Idempotency-Key` is optional, and it follows the rules of firing an event. A second call with the same key changes nothing, and answers the token. The route works on an active or a paused token, at once, and on a child token. It moves nothing and changes no timer or task. The history records `counts_reset` with `events`. The authorizer checks `reset_counts` with the token's labels and, in the target, the event names.
 
@@ -297,6 +297,8 @@ Release a holder from each active or paused token whose task it has: fire `holde
 | `skipped` | Token ids whose state has no transition on `holder_lost`. |
 | `refused` | Token ids that the authorizer refused `release`. |
 
+The authorizer is asked first, once, for the holder as a whole, with no token. A refusal is `forbidden` (403), and nothing is written. Then it is asked for each token.
+
 The call also records that the holder was released for those labels. See [Release a holder](../concepts/holders.md#release-a-holder). The route is not in `routes="tasks"`.
 
 ## Locks
@@ -333,7 +335,7 @@ The sentence is for people, and it can change. The code does not change: a progr
 | `not_found` | 404 | The API has no such path. |
 | `method_not_allowed` | 405 | The path does not take this method. |
 | `bad_request` | 400, or the status of the problem (413 for a body larger than 1 MiB) | The request cannot be read: bad JSON, a bad header. |
-| `invalid_argument` | 422 | A supervisor name, a request id, a status, a limit or an attempt is out of range. |
+| `invalid_argument` | 422 | A supervisor name, a request id, a status, a limit or an attempt is out of range. Also a holder id, a lock name or key, a release time, a list of events to reset, a label set, or a capacity limit that is not valid. |
 | `invalid_context` | 422 | A context or a context change does not agree with its model. Or a lock key cannot be rendered, is longer than 256 characters, or changed while the lock is held. |
 | `invalid_payload` | 422 | A payload, a schedule, a note, a memory write or an idempotency key is not valid. |
 | `invalid_token_id` | 422 | A token id breaks the pattern, or differs only in case from an existing one. |

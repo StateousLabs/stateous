@@ -422,7 +422,7 @@ stateous holder cancel-release TICKET-1
 stateous holder release-all HOLDER [--label KEY=VALUE ...] [--url URL]
 ```
 
-It releases every task of a holder, at each active or paused token that has the labels. It prints `released`, `skipped` and `refused`. A skipped token has no transition on `holder_lost`. A refused token is one that the authorizer refused.
+It releases every task of a holder, at each active or paused token that has the labels. It prints `released`, `skipped` and `refused`. A skipped token has no transition on `holder_lost`. A refused token is one that the authorizer refused. If the authorizer refuses the holder as a whole, the command fails with `forbidden`, and nothing is written.
 
 | Argument or option | Meaning |
 |---|---|

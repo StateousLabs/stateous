@@ -19,6 +19,7 @@ This page tells what Stateous does not do, and the limits that it has today.
 - A start key never expires. The same key in the same scope always gives the same token, until a purge deletes that token.
 - A made id (a ULID) sorts in the order of creation only for the ids that one process makes. Ids that two replicas make in the same millisecond can sort in either order.
 - `compile` cannot prove that two guards with `branches.all` or `branches.any` never overlap. Use one such guard and `otherwise=True`. See [Parallel and nested work](../concepts/parallel.md).
+- A state with `same_holder_of` or `on_silence="wait"` needs a `holder_lost` transition with no guard. `compile` and the loading of a graph file refuse it otherwise. The target state can still fail its lock key or `_cannot_enter`. Then the token stays where it is.
 
 ## Sizes
 

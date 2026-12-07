@@ -19,7 +19,7 @@ flowchart LR
 [Reliability](concepts/reliability.md) tells how each guarantee works, and what is not guaranteed.
 
 - **No lost tasks.** A change to a token, its tasks and its timers is one transaction in one database.
-- **A supervisor that stops does not stop a token.** A supervisor holds each task for a limited time, its lease. When the lease ends, the control plane counts a failed attempt. The task runs again if it has retries left; if not, the token gets the event `error`.
+- **A supervisor that stops does not stop a token.** A supervisor holds each task for a limited time, its lease. When the lease ends, the control plane counts a failed attempt, unless the state sets `on_silence="wait"`: then the task waits for its holder. The task runs again if it has retries left; if not, the token gets the event `error`.
 - **A duplicate event applies one time.** An event from outside can carry a key. A second event with the same key gets the answer "duplicate".
 - **A report survives a network failure.** The supervisor keeps each report in a local file until the control plane accepts it or refuses it.
 - **A paused token does not move.** Its events wait, and on resume they apply in order. See [Pause, resume and cancel](concepts/pause-resume-cancel.md).

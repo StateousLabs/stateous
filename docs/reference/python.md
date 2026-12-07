@@ -107,7 +107,7 @@ A program outside uses `Client` to start, fire, read and steer tokens. Each meth
 
 `ControlPlane.reset_counts(token, events, key=None)` starts the count of each named event again, and `Client.reset_counts` does the same over HTTP. A reset moves nothing. See [Start a count again](../concepts/guards.md#start-a-count-again).
 
-`ControlPlane.release_holder`, `cancel_release` and `release_all` release a holder from its tasks. `release_all` answers a `ReleaseAll`. See [Release a holder](../concepts/holders.md#release-a-holder).
+`ControlPlane.release_holder`, `cancel_release` and `release_all` release a holder from its tasks. `release_all` asks the authorizer once first, with `Target(holder=...)` and no token. A refusal raises `Forbidden` and writes nothing. It answers a `ReleaseAll`. See [Release a holder](../concepts/holders.md#release-a-holder).
 
 ::: stateous.ReleaseAll
 

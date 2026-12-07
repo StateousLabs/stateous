@@ -58,7 +58,7 @@ The run limit counts from the claim of each attempt, not from the entry to the s
 
 When the time is over, the token gets the event `run_limit`, with the payload `{"holder": ..., "attempt": ...}`. A state with a run limit needs a transition on `run_limit`, or a collector for it (`flow.collect("run_limit")`). If a transition takes it, the task is cancelled. The next heartbeat of the holder lists the task as lost, and the supervisor stops the routine.
 
-If the state has no transition on `run_limit` and no collector, or every guard misses, the control plane records `event_dropped` with the reason. The token stays, and the task goes on. A Stateous event never fails the token.
+If the state has no transition on `run_limit` and no collector, or every guard misses, the control plane records `event_dropped` with the reason. The token stays, and the task goes on. A Stateous event never fails the token, except `timeout`, `error` and `joined`.
 
 ### The clock also watches holders
 
