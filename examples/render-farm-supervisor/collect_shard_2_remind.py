@@ -9,4 +9,4 @@ from contract import ShardContext, events  # generated
 @on_event(events.shard_2.remind)
 def remind(ctx: ShardContext, payload: None) -> None:
     """The reminder that `holder_quiet` asked for."""
-    work.remind(ctx)
+    work.remind(ctx, 2)

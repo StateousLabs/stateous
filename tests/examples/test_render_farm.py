@@ -103,6 +103,7 @@ def run_until(
     until: Callable[[], bool],
     *,
     machines: tuple[str, ...] = ("machine-a",),
+    tasks: int = 3,
     within: float = 40,
 ) -> None:
     """Run the example's supervisor over `plane`, in this process, once for each machine,
@@ -127,7 +128,7 @@ def run_until(
                 FOLDER, folder, ignore=shutil.ignore_patterns("__pycache__", ".stateous")
             )
             (folder / "stateous.yaml").write_text(
-                f"url: http://127.0.0.1:1\nname: {machine}\ntasks: 3\n", encoding="utf-8"
+                f"url: http://127.0.0.1:1\nname: {machine}\ntasks: {tasks}\n", encoding="utf-8"
             )
             owner = owners[machine]
             labels = {"team": teams[owner]}
@@ -251,20 +252,43 @@ def test_a_job_renders_its_shards_and_packages_each_on_its_machine(plane: Contro
         assert plane.get(shard).labels == NORTH
 
 
-def test_a_job_with_two_machines_that_compete_ends_with_both_shards_packaged(
-    plane: ControlPlane,
+def test_two_machines_that_compete_take_a_shard_each_and_render_its_frames(
+    plane: ControlPlane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("RENDER_FARM_FRAME_SECONDS", "0.3")  # long enough for the other machine
     start_job(plane, frames=3)
 
     run_until(
         plane,
         lambda: plane.get("JOB-1").status == "completed",
         machines=("machine-a", "machine-b"),
+        tasks=1,  # a machine renders one shard at a time
     )
 
+    first = claimed_by(plane, CHILD, "rendering")
+    second = claimed_by(plane, CHILD_2, "rendering")
+    assert len(first) == len(second) == 1
+    assert {first[0], second[0]} == {"machine-a", "machine-b"}  # two machines, one shard each
     for shard in (CHILD, CHILD_2):
         assert plane.get(shard).context["rendered"] == 3
         assert claimed_by(plane, shard, "packaging") == claimed_by(plane, shard, "rendering")
+    assert "JOB-1: shard 1 rendered frames 1 to 3" in notes(plane, CHILD)
+    assert "JOB-1: shard 2 rendered frames 4 to 6" in notes(plane, CHILD_2)
+
+
+def test_an_owner_may_use_only_the_names_of_their_own_machines(plane: ControlPlane) -> None:
+    start_job(plane)
+
+    with pytest.raises(Forbidden, match="machine-b is not a machine of alice"):
+        plane.claim("machine-b", [RENDERING], labels=NORTH, caller="alice")  # bob's machine
+    with pytest.raises(Forbidden, match="not a machine of"):
+        plane.claim("my-laptop", [RENDERING], labels=NORTH, caller="alice")
+    assert kinds(plane, CHILD) == ["started", "event_accepted", "entered", "task_queued"]
+    grant = plane.claim("machine-a", [RENDERING], labels=NORTH, caller="alice")  # her own
+    assert grant is not None
+    assert claimed_by(plane, CHILD, "rendering") == ["machine-a"]
+    with pytest.raises(Forbidden):  # nor may she report, or beat the heart, for bob's machine
+        plane.heartbeat("machine-b", [grant.task], caller="alice")
 
 
 def test_a_machine_that_goes_quiet_gets_a_note_and_a_reminder(
@@ -487,6 +511,7 @@ def test_over_http_a_request_with_no_owner_or_an_unknown_owner_is_refused(tmp_pa
             "unknown start": http.post("/tokens", json={**JOB, "token": "JOB-2"}, headers=mallory),
             "unknown claim": http.post("/tasks/claim", json=claim, headers=mallory),
         }
+        no_labels = http.post("/tokens", json={"token": "JOB-3", "context": {}})
         still_there = http.get("/tokens/JOB-1", headers=ALICE)
 
     for what, answer in refused.items():
@@ -494,6 +519,7 @@ def test_over_http_a_request_with_no_owner_or_an_unknown_owner_is_refused(tmp_pa
         assert answer.json()["code"] == "forbidden", what
     assert "x-machine-owner" in refused["start"].json()["error"]
     assert "mallory is not a known owner" in refused["unknown claim"].json()["error"]
+    assert no_labels.status_code == 422  # the labels are checked first, then the owner
     assert still_there.status_code == 200
     assert still_there.json()["status"] == "active"  # the refused cancel changed nothing
 
@@ -528,7 +554,13 @@ def test_machines_over_http_render_a_job_as_their_owners(tmp_path: Path) -> None
         finally:
             for process in machines:
                 process.terminate()
-            errors = [process.communicate(timeout=30)[1] for process in machines]
+            errors: list[str] = []
+            for process in machines:
+                try:
+                    errors.append(process.communicate(timeout=30)[1])
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    errors.append(process.communicate()[1])
 
     assert status == "completed", errors
     held = [e["data"]["holder"] for e in history if e["kind"] == "task_claimed"]

@@ -37,8 +37,7 @@
           "emits": [
             "rendered"
           ],
-          "on_silence": "wait",
-          "quiet_after": "10m"
+          "on_silence": "wait"
         },
         "packaging": {
           "emits": [
@@ -97,8 +96,7 @@
           "emits": [
             "rendered"
           ],
-          "on_silence": "wait",
-          "quiet_after": "10m"
+          "on_silence": "wait"
         },
         "packaging": {
           "emits": [

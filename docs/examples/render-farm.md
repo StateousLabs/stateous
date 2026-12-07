@@ -10,7 +10,7 @@ It uses these features of Stateous:
 |---|---|---|
 | [Same holder](../concepts/holders.md) | `same_holder_of=rendering` on `packaging` | A shard is packaged on the machine that rendered its frames. |
 | [Silence is not a failure](../concepts/holders.md#silence-is-not-a-failure) | `on_silence="wait"` on `rendering` | A machine that goes away keeps its render. The failures stay the same. |
-| [Presence](../concepts/holders.md#presence-is-the-holder-still-there) | `quiet_after="10m"` on `rendering` | A machine that makes no contact for 10 minutes is quiet. When it makes contact again, it is back. |
+| [Presence](../concepts/holders.md#presence-is-the-holder-still-there) | `quiet_after` of the control plane, 10 minutes | A machine that makes no contact for 10 minutes is quiet. When it makes contact again, it is back. |
 | [Collector](../concepts/collector.md) | `shard.collect("holder_quiet")`, `shard.collect("holder_back")` | Another machine writes a note when a machine is quiet, and sets a reminder. A note says when it is back. The shard does not move. |
 | [Release](../concepts/holders.md#release-a-holder) | `release_holder` with `at` | The owner of a lost machine releases it at a time. Another machine goes on. |
 | [Authorizer target](../concepts/tenancy.md) | `authorize` in `app.py` | Only the owner of a machine may release its claim. |
@@ -82,7 +82,8 @@ def shard_workflow(number: int) -> Workflow:
     shard = Workflow(f"shard-{number}", context=Shard)
 
     # A machine may go quiet for hours. Its render waits for it, and keeps its memory.
-    rendering = shard.state("rendering", retries=1, on_silence="wait", quiet_after="10m")
+    # `quiet_after` is the control plane's: 10 minutes, see `app.py`.
+    rendering = shard.state("rendering", retries=1, on_silence="wait")
     packaging = shard.state("packaging", same_holder_of=rendering)
 
     rendered = shard.event("rendered")
@@ -166,6 +167,15 @@ def authorize(caller: object, action: Action, labels: Mapping[str, str], target:
     return True
 
 
+def holder_of(caller: object, supervisor: str) -> str:
+    """The holder of a call is the machine that makes it, and a machine belongs to its
+    owner. So a caller may use only the names of its own machines. A call with no caller
+    is the service itself, in process: the holder is the supervisor name."""
+    if caller is not None and OWNERS.get(supervisor) != caller:
+        raise Forbidden(f"{supervisor} is not a machine of {caller or 'no owner'}")
+    return supervisor
+
+
 def owner_of(request: Request) -> object:
     """The caller of an HTTP request: the owner that the header `x-machine-owner` names,
     or `NO_OWNER`, never None. This is not security. A real deployment puts a gateway in
@@ -182,6 +192,8 @@ def build(database: str, **options: object) -> ControlPlane:
         scope=["team"],
         scope_of=scope_of,
         authorize=authorize,
+        holder_of=holder_of,
+        quiet_after=os.environ.get("RENDER_FARM_QUIET_AFTER", "10m"),
         **options,  # pyright: ignore[reportArgumentType]
     )
 
@@ -197,7 +209,9 @@ The holder of a machine is its supervisor's name, such as `machine-a`. `OWNERS` 
 
 `plane()` returns `Serve(build(...), caller=owner_of)`, so `stateous serve --app app:plane` reads the caller from the header. `build()` is for tests: they pass a database and any option of `ControlPlane`, for example a clock.
 
-**The rule over HTTP.** A request with no `x-machine-owner` header, or with an owner that `TEAMS` does not know, is refused everywhere. The answer is 403 with the code `forbidden`, and nothing changes. Only `/health` needs no owner. A call with no caller at all is the service itself. It exists only in process, for example in a test, and it sees all teams. It may do everything except release.
+**The rule over HTTP.** A request with no `x-machine-owner` header, or with an owner that `TEAMS` does not know, is refused. The answer is 403 with the code `forbidden`, and nothing changes. `/health` and `/workflow` need no owner. A start with no header and no labels answers 422 first, because the scope is checked after the labels, and nothing changes.
+
+**Each owner has their own machines.** `holder_of(caller, supervisor)` in `app.py` lets a caller use only the supervisor names of its own machines, as `OWNERS` says. Alice with the name `machine-b`, or with a name that is no machine, is refused with 403. This holds for a claim, a heartbeat, a report, a note and a memory write. A call with no caller, in process, keeps the supervisor's name as its holder. A call with no caller at all is the service itself. It exists only in process, for example in a test, and it sees all teams. It may do everything except release.
 
 !!! warning "The header is not security"
     Anyone who can reach the port can write `x-machine-owner: alice`. A real deployment puts a gateway in front of the control plane. The gateway authenticates the person, and sets or removes this header itself.
@@ -218,7 +232,7 @@ from contract import HolderBack, HolderQuiet, ShardContext
 
 def seconds_for_a_frame() -> float:
     """How long a frame takes. The variable RENDER_FARM_FRAME_SECONDS sets it, so that
-    you have time to stop a machine in the middle of a render; the tests set it to 0."""
+    you have time to stop a machine in the middle of a render; a test sets it to 0."""
     return float(os.environ.get("RENDER_FARM_FRAME_SECONDS", "2"))
 
 
@@ -246,7 +260,7 @@ def package(ctx: ShardContext, number: int) -> None:
 
 
 def quiet(ctx: ShardContext, payload: HolderQuiet) -> None:
-    """A machine of this shard is quiet. Say so, and ask for a reminder in an hour."""
+    """A machine of this shard is quiet. Say so. The collector sets the reminder."""
     ctx.note(f"{payload.holder} has been quiet since {payload.since}")
 
 
@@ -255,9 +269,9 @@ def back(ctx: ShardContext, payload: HolderBack) -> None:
     ctx.note(f"{payload.holder} is back, after being quiet since {payload.quiet_since}")
 
 
-def remind(ctx: ShardContext) -> None:
+def remind(ctx: ShardContext, number: int) -> None:
     """The reminder that `holder_quiet` asked for. Its owner can release the machine."""
-    ctx.note(f"reminder: check on the machine that renders shard of {ctx['job']}")
+    ctx.note(f"reminder: check on the machine that renders shard {number} of {ctx['job']}")
 ```
 
 This is the file of `rendering` in shard 1. Shard 2 has the same file with the number 2:
@@ -305,10 +319,10 @@ Start the control plane from the example's folder. `--app` puts the working fold
 
 ```bash
 cd examples/render-farm
-stateous serve --app app:plane
+RENDER_FARM_QUIET_AFTER=1m stateous serve --app app:plane
 ```
 
-The database is in `STATEOUS_EXAMPLE_DB`. The default is `render-farm.db` in the working folder.
+The database is in `STATEOUS_EXAMPLE_DB`. The default is `render-farm.db` in the working folder. `RENDER_FARM_QUIET_AFTER` sets how long a machine may be silent before it is quiet. The default is `10m`. The walk-through below uses one minute, so that you do not wait.
 
 A machine is a supervisor that sends its owner's header. `machine.py` runs one. Use a terminal for each machine, in the same folder:
 
@@ -322,11 +336,11 @@ python machine.py machine-b
 
 `machine.py` copies the supervisor's folder to `machines/<name>`, writes the name and the team label into its `stateous.yaml`, and sends `x-machine-owner` with each request. `machine-a` is alice's, `machine-b` is bob's, and both are in the team `north`. A third machine, `machine-c`, is carol's, in the team `south`.
 
-The CLI cannot send a header, so start the job with curl, as alice:
+The CLI cannot send a header, so start a job with curl, as alice:
 
 ```bash
 curl -X POST http://127.0.0.1:8080/tokens -H 'x-machine-owner: alice' -H 'content-type: application/json' \
-  -d '{"token": "JOB-1", "context": {"team": "north", "job": "JOB-1"}, "labels": {"team": "north"}}'
+  -d '{{"token": "JOB-1", "context": {{"team": "north", "job": "JOB-1"}}, "labels": {{"team": "north"}}}}'
 curl http://127.0.0.1:8080/tokens/JOB-1.render.1.shard-1/history -H 'x-machine-owner: alice'
 ```
 
@@ -334,21 +348,30 @@ Each machine takes a shard, renders four frames in 8 seconds, and packages them.
 
 ## A machine goes away
 
-Start a job. While a machine renders, press Ctrl-C in its terminal twice. The first asks it to take no new task and wait for the render. The second stops it now. Its heartbeats stop, and its lease ends. The shard stays in `rendering`, and its task waits for that machine. The history shows `task_silent`. Another machine does not take it. After 10 minutes, another machine writes a note that the machine is quiet.
+Start a second job, `JOB-2`, with the same command and a new id. Either machine may take either shard. Ask for each shard and read its `holder`:
 
-Start the same machine again, for example `python machine.py machine-a`. It claims the same task, reads its memory, and goes on after the last frame. The history shows `resumed after frame N` and a note that the machine is back. The failures have not grown.
+```bash
+curl -s http://127.0.0.1:8080/tokens/JOB-2.render.1.shard-1 -H 'x-machine-owner: alice' | grep -o '"holder":"[^"]*"'
+curl -s http://127.0.0.1:8080/tokens/JOB-2.render.1.shard-2 -H 'x-machine-owner: alice' | grep -o '"holder":"[^"]*"'
+```
+
+While the machine renders, press Ctrl-C twice in its terminal. The first asks it to take no new task and wait for the render. The second stops it now. Its heartbeats stop, and its lease ends. The shard stays in `rendering`, and its task waits for that machine. The history shows `task_silent`. The failures do not grow.
+
+Wait more than a minute. This is `RENDER_FARM_QUIET_AFTER`. The machine is quiet now, and the other machine writes a note that says so. A machine is back only after it was quiet, so `holder_back` needs this wait: with the default, it is 10 minutes of silence.
+
+Start the same machine again, for example `python machine.py machine-a`. It claims the same task, reads its memory, and goes on after the last frame. The history shows `resumed after frame N`, and a note that the machine is back. The failures have not grown.
 
 ## The owner releases a lost machine
 
-If `machine-a` does not come back, its owner releases it. The owner gives a time, so the machine has a while to return:
+Stop a machine again in the middle of a render of a new job, `JOB-3`. Find the shard that it holds, as above. If it does not come back, its owner releases it. The owner is the person whose name is in `OWNERS` for that machine: alice for `machine-a`, bob for `machine-b`. The owner gives a time, so the machine has a while to return. Compute a time five minutes ahead:
 
 ```bash
-curl -X POST http://127.0.0.1:8080/tokens/JOB-1.render.1.shard-1/release \
-  -H 'x-machine-owner: alice' -H 'content-type: application/json' \
-  -d '{"at": "2026-12-07T12:00:00Z"}'
+AT=$(date -u -d '+5 min' +%Y-%m-%dT%H:%M:%SZ)       # macOS: date -u -v+5M +%Y-%m-%dT%H:%M:%SZ
+curl -X POST http://127.0.0.1:8080/tokens/JOB-3.render.1.shard-1/release \
+  -H 'x-machine-owner: alice' -H 'content-type: application/json' -d "{{\"at\": \"$AT\"}}"
 ```
 
-Use a time a few minutes ahead. At that time, `holder_lost` sends the shard to `rendering` again, and any machine of the team can take it. The memory is there, so it goes on after the last frame. `bob` gets 403 for the same call, and `carol` gets 404, because the shard is not in her team.
+Use the shard that the stopped machine holds, and its owner's name in the header. A time in the past releases at the next tick of the clock, which is at once. At the given time, `holder_lost` sends the shard to `rendering` again, and any machine of the team can take it. The memory is there, so it goes on after the last frame. The other owner gets 403 for the same call, and `carol` gets 404, because the shard is not in her team.
 
 ## Change the workflow
 
@@ -367,11 +390,11 @@ stateous init supervisor examples/render-farm/build/render-farm.json examples/re
 
 - The committed graph file and contract are current.
 - Two machines each render their shard, and each packages the shard that it rendered.
-- Two machines that compete for a job end with both shards packaged by their own machines.
+- Two machines that compete for a job take a shard each, and each routine renders its own frames.
 - A quiet machine gets a note and a reminder from another machine, and the shard does not move.
 - A machine that comes back is noted quiet, then back, and resumes from its memory with no new failure.
 - The owner of a lost machine releases it with a deadline, and the next machine goes on from the memory.
-- Only the owner of a machine may release its claim.
+- Only the owner of a machine may release its claim, and an owner may use only the names of their own machines.
 - Teams never see each other's jobs.
 - A caller that is not a known owner is refused.
 - `stateous serve --app app:plane` answers `/health` from the example's folder.

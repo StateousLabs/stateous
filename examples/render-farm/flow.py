@@ -9,7 +9,8 @@ def shard_workflow(number: int) -> Workflow:
     shard = Workflow(f"shard-{number}", context=Shard)
 
     # A machine may go quiet for hours. Its render waits for it, and keeps its memory.
-    rendering = shard.state("rendering", retries=1, on_silence="wait", quiet_after="10m")
+    # `quiet_after` is the control plane's: 10 minutes, see `app.py`.
+    rendering = shard.state("rendering", retries=1, on_silence="wait")
     packaging = shard.state("packaging", same_holder_of=rendering)
 
     rendered = shard.event("rendered")

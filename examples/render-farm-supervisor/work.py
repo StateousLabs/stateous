@@ -7,7 +7,7 @@ from contract import HolderBack, HolderQuiet, ShardContext
 
 def seconds_for_a_frame() -> float:
     """How long a frame takes. The variable RENDER_FARM_FRAME_SECONDS sets it, so that
-    you have time to stop a machine in the middle of a render; the tests set it to 0."""
+    you have time to stop a machine in the middle of a render; a test sets it to 0."""
     return float(os.environ.get("RENDER_FARM_FRAME_SECONDS", "2"))
 
 
@@ -35,7 +35,7 @@ def package(ctx: ShardContext, number: int) -> None:
 
 
 def quiet(ctx: ShardContext, payload: HolderQuiet) -> None:
-    """A machine of this shard is quiet. Say so, and ask for a reminder in an hour."""
+    """A machine of this shard is quiet. Say so. The collector sets the reminder."""
     ctx.note(f"{payload.holder} has been quiet since {payload.since}")
 
 
@@ -44,6 +44,6 @@ def back(ctx: ShardContext, payload: HolderBack) -> None:
     ctx.note(f"{payload.holder} is back, after being quiet since {payload.quiet_since}")
 
 
-def remind(ctx: ShardContext) -> None:
+def remind(ctx: ShardContext, number: int) -> None:
     """The reminder that `holder_quiet` asked for. Its owner can release the machine."""
-    ctx.note(f"reminder: check on the machine that renders shard of {ctx['job']}")
+    ctx.note(f"reminder: check on the machine that renders shard {number} of {ctx['job']}")

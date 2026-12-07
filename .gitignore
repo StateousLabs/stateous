@@ -13,3 +13,5 @@ try.db
 site/
 .coverage
 .coverage.*
+examples/render-farm/machines/
+examples/*/*.db

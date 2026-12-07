@@ -1,5 +1,5 @@
 # GENERATED from the `render-farm` workflow — do not edit.
-# sha256:79c66945726ee0d25edb5fc65d1954ce0dc27a66c09fbad16af51a89279ed847
+# sha256:27720237da88dd221bd3b1fd6572a3af56287cf3f013a927de8f03a44215fc1a
 from __future__ import annotations
 
 from typing import Literal
@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from stateous import Context, Occurrence, StateRef
 
 __workflow__ = "render-farm"
-__checksum__ = "sha256:79c66945726ee0d25edb5fc65d1954ce0dc27a66c09fbad16af51a89279ed847"
+__checksum__ = "sha256:27720237da88dd221bd3b1fd6572a3af56287cf3f013a927de8f03a44215fc1a"
 __collected__ = (
     "shard-1/@event:remind",
     "shard-1/@event:holder_quiet",

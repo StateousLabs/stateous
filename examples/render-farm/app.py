@@ -41,6 +41,15 @@ def authorize(caller: object, action: Action, labels: Mapping[str, str], target:
     return True
 
 
+def holder_of(caller: object, supervisor: str) -> str:
+    """The holder of a call is the machine that makes it, and a machine belongs to its
+    owner. So a caller may use only the names of its own machines. A call with no caller
+    is the service itself, in process: the holder is the supervisor name."""
+    if caller is not None and OWNERS.get(supervisor) != caller:
+        raise Forbidden(f"{supervisor} is not a machine of {caller or 'no owner'}")
+    return supervisor
+
+
 def owner_of(request: Request) -> object:
     """The caller of an HTTP request: the owner that the header `x-machine-owner` names,
     or `NO_OWNER`, never None. This is not security. A real deployment puts a gateway in
@@ -57,6 +66,8 @@ def build(database: str, **options: object) -> ControlPlane:
         scope=["team"],
         scope_of=scope_of,
         authorize=authorize,
+        holder_of=holder_of,
+        quiet_after=os.environ.get("RENDER_FARM_QUIET_AFTER", "10m"),
         **options,  # pyright: ignore[reportArgumentType]
     )
 
