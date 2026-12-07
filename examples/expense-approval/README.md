@@ -107,7 +107,7 @@ stateous token purge CLAIM-1
 ## Reminders
 
 A review that waits a day gets a reminder note, and another one each day. After 7 days the
-event `timeout` sends the claim back to its employee, in `revising`. A reminder of an earlier review does nothing: the review writes its task into `review_task`, and the reminder carries it. The tests move a clock; to see a reminder here, leave a
+event `timeout` sends the claim back to its employee, in `revising`. A reminder of an earlier review stops: the review writes its task into `review_task`, and the reminder carries it. One that is collected before the next routine writes the field can still write one note and set one timer. The tests move a clock; to see a reminder here, leave a
 claim for a day.
 
 ## Change the workflow

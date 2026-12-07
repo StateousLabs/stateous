@@ -39,7 +39,7 @@ A review waits for a person. Its routine writes a note, sets a reminder for a da
 
 The reminder is the event `remind`. A collector writes a note and sets the next reminder.
 
-A reminder can be collected after the claim moved on, for example when it was queued just before the manager approved. The review writes its task into the claim as `review_task`, and the reminder carries that task. The collector does nothing when they differ. So no second chain of reminders starts, and the employee is not reminded of a review.
+A reminder can be collected after the claim moved on, for example when it was queued just before the manager approved. The review writes its task into the claim as `review_task`, and the reminder carries that task. The collector does nothing when they differ. A reminder collected before the next routine writes the field can still write one note and set one timer. The next one stops.
 
 A review that nobody decides in 7 days gets the event `timeout`. The claim goes back to `revising`, to its employee, and is not closed. Closing it would look like a payment.
 
