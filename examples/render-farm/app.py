@@ -45,8 +45,10 @@ def holder_of(caller: object, supervisor: str) -> str:
     """The holder of a call is the machine that makes it, and a machine belongs to its
     owner. So a caller may use only the names of its own machines. A call with no caller
     is the service itself, in process: the holder is the supervisor name."""
+    if caller == NO_OWNER:
+        raise Forbidden("send the header x-machine-owner with the name of an owner")
     if caller is not None and OWNERS.get(supervisor) != caller:
-        raise Forbidden(f"{supervisor} is not a machine of {caller or 'no owner'}")
+        raise Forbidden(f"{supervisor} is not a machine of {caller}")
     return supervisor
 
 

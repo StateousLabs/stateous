@@ -87,6 +87,7 @@ def clock() -> Clock:
 @pytest.fixture
 def plane(clock: Clock, on_path: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[ControlPlane]:
     monkeypatch.setenv("RENDER_FARM_FRAME_SECONDS", "0")  # a frame takes no time in a test
+    monkeypatch.setenv("RENDER_FARM_QUIET_AFTER", "10m")  # whatever the developer exported
     build = cast("Callable[..., ControlPlane]", importlib.import_module("app").build)
     with build("sqlite://", now=clock) as made:
         yield made
@@ -276,6 +277,15 @@ def test_two_machines_that_compete_take_a_shard_each_and_render_its_frames(
     assert "JOB-1: shard 2 rendered frames 4 to 6" in notes(plane, CHILD_2)
 
 
+def test_a_claim_with_no_owner_is_refused_with_the_owner_header_message(
+    plane: ControlPlane,
+) -> None:
+    with pytest.raises(Forbidden, match="x-machine-owner"):
+        plane.holder_for("machine-a", caller="")
+    with pytest.raises(Forbidden, match="x-machine-owner"):
+        plane.claim("machine-a", [RENDERING], caller="")
+
+
 def test_an_owner_may_use_only_the_names_of_their_own_machines(plane: ControlPlane) -> None:
     start_job(plane)
 
@@ -333,7 +343,7 @@ def test_a_machine_that_comes_back_resumes_its_render_from_memory(
     grant = claim_by_hand(plane, "machine-a")
     plane.set_memory(grant.task, "frames", 2, supervisor="machine-a", caller="alice")
     go_silent(plane, clock)  # machine-a goes away after two frames
-    clock.pass_minutes(10)  # and it is quiet: `quiet_after` of `rendering` is 10 minutes
+    clock.pass_minutes(10)  # and it is quiet: the plane's `quiet_after` is 10 minutes
     plane.tick()
     assert "event_collected" in kinds(plane, CHILD)
     # A frame takes a moment, so the clock ticks between the claim and the end of the render.
@@ -451,6 +461,7 @@ def served(tmp_path: Path) -> Generator[str]:
         cwd=FLOW,
         env={
             **os.environ,
+            "RENDER_FARM_QUIET_AFTER": "10m",
             "STATEOUS_EXAMPLE_DB": f"sqlite:///{(tmp_path / 'render-farm.db').as_posix()}",
         },
         stdout=subprocess.PIPE,
@@ -527,7 +538,7 @@ def test_over_http_a_request_with_no_owner_or_an_unknown_owner_is_refused(tmp_pa
 def test_machines_over_http_render_a_job_as_their_owners(tmp_path: Path) -> None:
     """The real thing: `serve --app` and two `machine.py` processes. Each machine reaches
     the control plane over HTTP with the header of its owner, and claims its team's work."""
-    environment = {**os.environ, "RENDER_FARM_FRAME_SECONDS": "0"}
+    environment = {**os.environ, "RENDER_FARM_FRAME_SECONDS": "0", "RENDER_FARM_QUIET_AFTER": "10m"}
     machines: list[subprocess.Popen[str]] = []
     status = ""
     with served(tmp_path) as url, httpx2.Client(base_url=url, timeout=5) as http:

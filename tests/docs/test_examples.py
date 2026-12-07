@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from .pages import ROOT, page
@@ -82,3 +83,32 @@ def test_the_render_farm_page_names_what_the_example_shows() -> None:
         "stateous serve --app app:plane",
     ):
         assert fact in text, fact
+
+
+CURL_BODY = re.compile(r"-d (?:'(?P<single>\{[^']*)'|\"(?P<double>\{(?:[^\"\\]|\\.)*)\")")
+DOCUMENTS = (
+    "docs/examples/deploys.md",
+    "docs/examples/render-farm.md",
+    "examples/deploys/README.md",
+    "examples/render-farm/README.md",
+)
+
+
+def test_every_curl_body_in_the_example_docs_is_valid_json() -> None:
+    """The commands of a walk-through must work as written: a body is JSON once the shell
+    has replaced its variables (here by a sample time) and its escapes."""
+    bodies = 0
+    for name in DOCUMENTS:
+        text = (ROOT / name).read_text(encoding="utf-8")
+        for found in CURL_BODY.finditer(text):
+            if found.group("single") is not None:
+                body = found.group("single")
+            else:
+                body = found.group("double").replace('\\"', '"').replace("\\\\", "\\")
+            body = body.replace("$AT", "2026-12-07T12:00:00Z")
+            try:
+                json.loads(body)
+            except ValueError as error:
+                raise AssertionError(f"{name}: not JSON: {body}") from error
+            bodies += 1
+    assert bodies >= 8  # the render-farm page and README start 3 jobs and release 1, each

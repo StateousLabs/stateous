@@ -65,7 +65,7 @@ The CLI cannot send a header, so start a job with curl, as alice:
 
 ```bash
 curl -X POST http://127.0.0.1:8080/tokens -H 'x-machine-owner: alice' -H 'content-type: application/json' \
-  -d '{{"token": "JOB-1", "context": {{"team": "north", "job": "JOB-1"}}, "labels": {{"team": "north"}}}}'
+  -d '{"token": "JOB-1", "context": {"team": "north", "job": "JOB-1"}, "labels": {"team": "north"}}'
 curl http://127.0.0.1:8080/tokens/JOB-1.render.1.shard-1/history -H 'x-machine-owner: alice'
 ```
 
@@ -73,7 +73,14 @@ Each machine takes a shard, renders four frames in 8 seconds, and packages them.
 
 ## A machine goes away
 
-Start a second job, `JOB-2`, with the same command and a new id. Either machine may take either shard. Ask for each shard and read its `holder`:
+Wait until `JOB-1` has ended: each shard takes about 10 seconds, and a machine renders one shard at a time. Then start a second job, `JOB-2`:
+
+```bash
+curl -X POST http://127.0.0.1:8080/tokens -H 'x-machine-owner: alice' -H 'content-type: application/json' \
+  -d '{"token": "JOB-2", "context": {"team": "north", "job": "JOB-2"}, "labels": {"team": "north"}}'
+```
+
+Either machine may take either shard. Ask for each shard and read its `holder`. If the answer is empty, the shard waits for a free machine: ask again in a few seconds.
 
 ```bash
 curl -s http://127.0.0.1:8080/tokens/JOB-2.render.1.shard-1 -H 'x-machine-owner: alice' | grep -o '"holder":"[^"]*"'
@@ -88,12 +95,19 @@ Start the same machine again, for example `python machine.py machine-a`. It clai
 
 ## The owner releases a lost machine
 
-Stop a machine again in the middle of a render of a new job, `JOB-3`. Find the shard that it holds, as above. If it does not come back, its owner releases it. The owner is the person whose name is in `OWNERS` for that machine: alice for `machine-a`, bob for `machine-b`. The owner gives a time, so the machine has a while to return. Compute a time five minutes ahead:
+Wait until `JOB-2` has ended. Then start a third job, `JOB-3`:
+
+```bash
+curl -X POST http://127.0.0.1:8080/tokens -H 'x-machine-owner: alice' -H 'content-type: application/json' \
+  -d '{"token": "JOB-3", "context": {"team": "north", "job": "JOB-3"}, "labels": {"team": "north"}}'
+```
+
+Stop a machine in the middle of its render. Find the shard that it holds, as above. If it does not come back, its owner releases it. The owner is the person whose name is in `OWNERS` for that machine: alice for `machine-a`, bob for `machine-b`. The owner gives a time, so the machine has a while to return. Compute a time five minutes ahead:
 
 ```bash
 AT=$(date -u -d '+5 min' +%Y-%m-%dT%H:%M:%SZ)       # macOS: date -u -v+5M +%Y-%m-%dT%H:%M:%SZ
 curl -X POST http://127.0.0.1:8080/tokens/JOB-3.render.1.shard-1/release \
-  -H 'x-machine-owner: alice' -H 'content-type: application/json' -d "{{\"at\": \"$AT\"}}"
+  -H 'x-machine-owner: alice' -H 'content-type: application/json' -d "{\"at\": \"$AT\"}"
 ```
 
 Use the shard that the stopped machine holds, and its owner's name in the header. A time in the past releases at the next tick of the clock, which is at once. At the given time, `holder_lost` sends the shard to `rendering` again, and any machine of the team can take it. The memory is there, so it goes on after the last frame. The other owner gets 403 for the same call, and `carol` gets 404, because the shard is not in her team.
