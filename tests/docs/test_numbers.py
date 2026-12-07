@@ -107,7 +107,7 @@ SAID: dict[str, list[str]] = {
     ],
     "how-to/steer-tokens.md": [f"from 1 to {KEY_LENGTH} characters"],
     "inside/workflows.md": [
-        f"looks at {CANDIDATES} tasks of these states",
+        f"reads the tasks of these states whose tokens are active, {CANDIDATES} at a time",
         f"sets a lease of {LEASE}",
         f"no heartbeat for {LEASE}",
         f"then {', '.join(EARLY[1:])} and {LAST}",

@@ -248,7 +248,7 @@ def _refuse_holder_lost_loops(body: dict[str, Any]) -> None:
             found = cast("dict[str, Any]", edge)
             if found.get("on") == "holder_lost":
                 edges.append((str(found.get("from")), str(found.get("to"))))
-                guarded.append((str(found.get("from")), "when" in found))
+                guarded.append((str(found.get("from")), found.get("when") is not None))
     for name, todo in holder_lost_fallbacks(needing, guarded):
         raise GraphFileError(f"the graph file's state {name!r}: {todo}")
     for problem in holder_lost_loops(order, edges):

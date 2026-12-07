@@ -440,3 +440,9 @@ def test_holds_on_a_parallel_state_and_two_keys_for_one_lock_are_refused() -> No
     child["locks"] = {"lane": {"key": "y"}}
     with pytest.raises(GraphFileError, match="lock 'lane' has two keys"):
         load_graph(json.dumps(document))
+
+
+def test_a_graph_file_whose_holder_lost_has_when_null_counts_it_as_no_guard() -> None:
+    edge = {"from": "review", "to": "work", "on": "holder_lost", "when": None}
+
+    load_graph(json.dumps(holder_document(edge)))

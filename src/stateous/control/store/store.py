@@ -92,7 +92,8 @@ EVENT_CLAIM = "@event:"
 workflow), where a state task is claimed by the state's name."""
 
 CANDIDATES = 20
-"""How many queued tasks one claim looks at."""
+"""The size of a page of candidates that one claim reads. A claim reads the next page
+while no task of the page is taken, until it takes one or no candidate is left."""
 
 SERVING_LOCK = "@stateous/serve"
 """The Postgres advisory-lock key of the serving hold. A token's key always starts
@@ -1263,11 +1264,12 @@ class Transaction:
         left. `scope_keys` are the plane's, for the lock names."""
         for name in sorted({capacity_lock_name(limit, scope_keys) for limit in limits}):
             self.capacity_lock(name)
+        counts: dict[int, int] = {}  # each limit's count, read at most once in this claim
         rank = case((tables.Task.status == "reserved", 0), else_=1)
         after: tuple[int, int] | None = None  # (rank, id) of the last candidate seen
         while True:
             query = (
-                select(tables.Task.id, tables.Task.token, rank)
+                select(tables.Task, tables.Token, rank)
                 .join(tables.Token, tables.Token.token == tables.Task.token)
                 .where(
                     tables.Token.status == "active",  # a paused token's task waits
@@ -1292,20 +1294,19 @@ class Transaction:
                     )
                 )
             candidates = self._session.execute(query).all()
-            for task_id, token, _ in candidates:
-                if not self.lock_token(token, wait=False):
+            for first, first_row, _ in candidates:
+                # The limits come first, on the page's unlocked read: labels are fixed at
+                # start, and the claim name comes from the task. A held-back task is never
+                # locked, so a claim over many of them holds no token lock for them.
+                if self._held_back(limits, first_row, first, holder, counts):
+                    continue  # held back by a limit: try the next one
+                if not self.lock_token(first.token, wait=False):
                     continue  # its token is busy; the task is there next time
-                if (found := self._reread(task_id, token, holder)) is None:
+                if (found := self._reread(first.id, first.token, holder)) is None:
                     continue  # it changed after the first read
                 task, row = found
-                name = claim_name(row, task)
-                if any(
-                    not counted(limit, task, holder)
-                    and self.count_limit(limit, holder) + 1 > limit.max
-                    for limit in limits
-                    if limit.matches(name, row.labels)
-                ):
-                    continue  # held back by a limit: try the next one
+                if self._held_back(limits, row, task, holder, counts):
+                    continue  # pragma: no cover - it changed between the two reads
                 reserved = task.status == "reserved"
                 task.status, task.claimed_by = "claimed", supervisor
                 task.holder, task.claimed_at = holder, self.now
@@ -1315,7 +1316,28 @@ class Transaction:
             if len(candidates) < CANDIDATES:
                 return None
             last = candidates[-1]
-            after = (last[2], last[0])  # the next page: past this one, in claim order
+            after = (last[2], last[0].id)  # the next page: past this one, in claim order
+
+    def _held_back(
+        self,
+        limits: Sequence[Limit],
+        row: tables.Token,
+        task: tables.Task,
+        holder: str,
+        counts: dict[int, int],
+    ) -> bool:
+        """Whether a limit that matches the task holds it back. A limit's count is read
+        once for the claim: the capacity locks keep it still, and this claim changes no
+        task before it takes one."""
+        name = claim_name(row, task)
+        for index, limit in enumerate(limits):
+            if not limit.matches(name, row.labels) or counted(limit, task, holder):
+                continue
+            if index not in counts:
+                counts[index] = self.count_limit(limit, holder)
+            if counts[index] + 1 > limit.max:
+                return True
+        return False
 
     def _reread(
         self, task_id: int, token: str, holder: str

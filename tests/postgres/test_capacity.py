@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from stateous import ControlPlane, Limit
-from stateous.control.store.store import database_url
+from stateous.control.store.store import Transaction, database_url
 from stateous.model.wire import TaskGrant
 
 from ..conftest import fresh_postgres_database, needs_postgres
@@ -120,3 +120,57 @@ def test_claims_in_a_loop_never_exceed_max(
 
 def test_a_task_behind_twenty_held_back_ones_is_still_granted_on_postgres() -> None:
     assert starved_claims(fresh_postgres_database(), namespace="flow") == ["A-0", "B-1", None]
+
+
+def test_a_claim_over_held_back_tasks_locks_no_token_for_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """25 tasks of org A are held back by their limit, and one of org B is granted. The
+    held-back tasks are skipped on the unlocked read, so only the granted task's token is
+    try-locked, and its limit is counted once. A second connection counts the advisory
+    locks that the claim holds at the moment it takes the task: the capacity locks, the
+    one token, and no lock for the 25 skipped tokens."""
+    url = fresh_postgres_database()
+    admin = create_engine(database_url(url))
+    locked: list[str] = []
+    counted: list[str] = []
+    held: list[int] = []
+    original_lock = Transaction.lock_token
+    original_count = Transaction.count_limit
+    original_reread = Transaction._reread  # pyright: ignore[reportPrivateUsage]
+
+    def lock_token(self: Transaction, token: str, *, wait: bool = True) -> bool:
+        if not wait:
+            locked.append(token)
+        return original_lock(self, token, wait=wait)
+
+    def count_limit(self: Transaction, limit: Limit, holder: str) -> int:
+        counted.append(limit.key)
+        return original_count(self, limit, holder)
+
+    def reread(self: Transaction, task_id: int, token: str, holder: str) -> Any:
+        with admin.connect() as other:
+            held.append(
+                other.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = "
+                        "(SELECT oid FROM pg_database WHERE datname = current_database())"
+                    )
+                )
+                or 0
+            )
+        return original_reread(self, task_id, token, holder)
+
+    monkeypatch.setattr(Transaction, "lock_token", lock_token)
+    monkeypatch.setattr(Transaction, "count_limit", count_limit)
+    monkeypatch.setattr(Transaction, "_reread", reread)
+
+    assert starved_claims(url, namespace="flow")[:2] == ["A-0", "B-1"]
+
+    # The claim of A-0: the A task is the first candidate. The claim of B-1 follows 25
+    # held-back tasks of A.
+    assert len(locked) == 2  # A-0, then only B-1 on the second claim
+    assert locked[-1] == "B-1"
+    assert counted.count("org:A") <= 3  # once for each claim (three claims), never once a task
+    assert max(held) <= 8  # the serving lock, capacity locks and one token; not 26+
+    admin.dispose()

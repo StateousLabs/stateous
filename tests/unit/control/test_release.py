@@ -503,3 +503,31 @@ def test_release_all_checks_the_holder_before_the_scope_of_its_labels() -> None:
         pytest.raises(InvalidArgument),
     ):
         plane.release_all("", labels={"tenant": "b"}, scope={"tenant": "a"})
+
+
+def test_a_refused_release_all_naming_another_scope_is_forbidden_too() -> None:
+    """The labels name the tenant `b`, the call's scope is `a`: no token can match, but
+    the one check still comes first."""
+    seen: list[Target] = []
+
+    def authorize(caller: object, action: str, labels: Mapping[str, str], target: Target) -> bool:
+        seen.append(target)
+        return False
+
+    doc = document()
+    doc["context"] = "C"
+    doc["schemas"] = {"C": {"type": "object", "properties": {}}}
+    with (
+        ControlPlane(
+            doc,
+            database="sqlite://",
+            migrate=True,
+            now=Clock(),
+            scope=["tenant"],
+            authorize=authorize,
+        ) as plane,
+        pytest.raises(Forbidden),
+    ):
+        plane.release_all("h1", labels={"tenant": "b"}, scope={"tenant": "a"})
+
+    assert seen == [Target(holder="h1")]

@@ -469,9 +469,16 @@ class ControlPlane:
         in `refused` and left as it is."""
         check_release_holder(holder)
         wanted = self._with_scope(labels, self._scope(scope, caller))
-        if wanted is None:  # the labels name another scope: no token can match
+        # The one check comes first, also when the labels name another scope and no
+        # token can match.
+        self._allow(
+            caller,
+            "release",
+            dict(labels or {}) if wanted is None else wanted,
+            Target(holder=holder),
+        )
+        if wanted is None:
             return ReleaseAll()
-        self._allow(caller, "release", wanted, Target(holder=holder))
 
         def allow(
             token_labels: dict[str, str], token_id: str, state: str | None, held_by: str | None
