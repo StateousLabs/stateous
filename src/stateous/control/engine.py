@@ -1700,14 +1700,16 @@ class Engine:
         with self._transaction() as tx:
             contact = tx.contact(holder)
             tasks = tx.holder_tasks(holder, digests)
+            # read without a token lock: a read of several families takes none
+            tokens = {task.id: token for task, token in tx.task_rows([t.id for t in tasks])}
             refs = [
                 TaskRef(
                     task=task.id,
                     token=public_id(task.token),
                     state=(
-                        collector_name(self._existing(tx, task.token), task)
+                        collector_name(tokens[task.id], task)
                         if task.kind == "collect"
-                        else claim_state_name(self._existing(tx, task.token), task.state)
+                        else claim_state_name(tokens[task.id], task.state)
                     ),
                     status=cast("Literal['claimed', 'waiting', 'reserved']", task.status),
                     attempt=task.attempt,
