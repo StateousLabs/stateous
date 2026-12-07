@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, text
 
 from stateous.control.store import Store, tables
 from stateous.control.store.migrations import VERSION_TABLE, head, upgrade_from_empty
-from stateous.control.store.store import database_url
+from stateous.control.store.store import DEFAULT_NAMESPACE, database_url
 
 from ..conftest import fresh_postgres_database, needs_postgres
 
@@ -47,6 +47,8 @@ def test_two_processes_migrating_at_once_both_succeed() -> None:
     assert errors == []
     engine = create_engine(database_url(url))
     with engine.connect() as connection:
-        versions = connection.execute(text(f"SELECT version_num FROM {VERSION_TABLE}"))
+        versions = connection.execute(
+            text(f"SELECT version_num FROM {DEFAULT_NAMESPACE}.{VERSION_TABLE}")
+        )
         assert versions.scalars().all() == [head()]
     engine.dispose()
