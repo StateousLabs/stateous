@@ -270,7 +270,11 @@ def _what(kind: str, data: dict[str, Any]) -> str:
         case "task_queued":
             return f"task {get('task')} queued for {get('state')}"
         case "task_claimed":
-            return f"{get('supervisor')} took task {get('task')} (attempt {get('attempt')})"
+            who = get("supervisor")
+            holder = data.get("holder")
+            if isinstance(holder, str) and holder != who:
+                who = f"{holder} (supervisor {who})"
+            return f"{who} took task {get('task')} (attempt {get('attempt')})"
         case "task_done":
             return f"task {get('task')} done"
         case "task_failed":

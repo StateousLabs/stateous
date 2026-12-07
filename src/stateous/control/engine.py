@@ -157,7 +157,7 @@ class Token:
     labels: dict[str, str] = field(default_factory=dict[str, str])
     """The token's labels: fixed at start; a child token has its parent's."""
     holder: str | None = None
-    """Who holds the token's task now (claimed or waiting); None when no one does."""
+    """Who holds the token's task now (claimed, waiting or reserved); None when no one does."""
     locks: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     """The locks the token holds or waits for: `{name, key, position}`."""
 

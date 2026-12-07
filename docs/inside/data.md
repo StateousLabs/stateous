@@ -248,12 +248,12 @@ These are the rows of the token `ORDER-1` of the `orders` workflow of [Getting s
 | ORDER-1 | 2 | 2026-10-16 20:48:44.845389 | event_accepted | | `{"event": "__started__", "payload": null, "state": "__start__"}` |
 | ORDER-1 | 3 | 2026-10-16 20:48:44.845389 | entered | | `{"state": "draft", "visit": 1}` |
 | ORDER-1 | 4 | 2026-10-16 20:48:44.845389 | task_queued | | `{"task": 1, "state": "draft"}` |
-| ORDER-1 | 5 | 2026-10-16 20:48:45.546816 | task_claimed | | `{"task": 1, "supervisor": "build-box-1", "attempt": 1}` |
+| ORDER-1 | 5 | 2026-10-16 20:48:45.546816 | task_claimed | | `{"task": 1, "supervisor": "build-box-1", "holder": "build-box-1", "attempt": 1, "reserved": false}` |
 | ORDER-1 | 6 | 2026-10-16 20:48:45.575304 | event_accepted | | `{"event": "submitted", "payload": null, "state": "draft"}` |
 | ORDER-1 | 7 | 2026-10-16 20:48:45.575304 | task_done | | `{"task": 1}` |
 | ORDER-1 | 8 | 2026-10-16 20:48:45.575304 | entered | | `{"state": "review", "visit": 1}` |
 | ORDER-1 | 9 | 2026-10-16 20:48:45.575304 | task_queued | | `{"task": 2, "state": "review"}` |
-| ORDER-1 | 10 | 2026-10-16 20:48:45.592695 | task_claimed | | `{"task": 2, "supervisor": "build-box-1", "attempt": 1}` |
+| ORDER-1 | 10 | 2026-10-16 20:48:45.592695 | task_claimed | | `{"task": 2, "supervisor": "build-box-1", "holder": "build-box-1", "attempt": 1, "reserved": false}` |
 | ORDER-1 | 11 | 2026-10-16 20:48:45.609424 | context_changed | | `{"keys": ["verdict"]}` |
 | ORDER-1 | 12 | 2026-10-16 20:48:45.609424 | event_accepted | | `{"event": "reviewed", "payload": {"approved": true, "note": ""}, "state": "review"}` |
 | ORDER-1 | 13 | 2026-10-16 20:48:45.609424 | task_done | | `{"task": 2}` |

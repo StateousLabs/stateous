@@ -50,6 +50,16 @@ def test_a_purged_line_counts_the_children() -> None:
             {"task": 4, "supervisor": "box-1", "attempt": 1},
             "box-1 took task 4 (attempt 1)",
         ),
+        (
+            "task_claimed",
+            {"task": 4, "supervisor": "box-1", "holder": "box-1", "attempt": 1, "reserved": False},
+            "box-1 took task 4 (attempt 1)",
+        ),
+        (
+            "task_claimed",
+            {"task": 4, "supervisor": "box-1", "holder": "alice", "attempt": 1, "reserved": True},
+            "alice (supervisor box-1) took task 4 (attempt 1)",
+        ),
         ("task_waiting", {"task": 4}, "task 4 waits: the work goes on outside"),
         ("task_done", {"task": 4}, "task 4 done"),
         (
