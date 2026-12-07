@@ -13,7 +13,7 @@ from stateous.control.store.store import database_url
 from stateous.model.wire import TaskGrant
 
 from ..conftest import fresh_postgres_database, needs_postgres
-from ..unit.control.test_capacity import two_states
+from ..unit.control.test_capacity import starved_claims, two_states
 from .test_locks import at_once
 
 pytestmark = needs_postgres
@@ -116,3 +116,7 @@ def test_claims_in_a_loop_never_exceed_max(
     assert all(isinstance(r, int) for r in results)
     assert sum(results) == MAX  # nothing is reported, so the places never free
     assert max(seen) <= MAX
+
+
+def test_a_task_behind_twenty_held_back_ones_is_still_granted_on_postgres() -> None:
+    assert starved_claims(fresh_postgres_database(), namespace="flow") == ["A-0", "B-1", None]

@@ -312,3 +312,24 @@ def test_capacity_lock_names_carry_the_scope_digest_only_with_every_scope_key() 
     assert capacity_lock_name(Limit("a", 1, labels={"org": "o1"}), ("org",)) != (
         capacity_lock_name(Limit("a", 1, labels={"org": "o2"}), ("org",))
     )
+
+
+def starved_claims(url: str, **options: Any) -> list[str | None]:
+    """25 tasks of org A, then one of org B, each org limited to 1: the tokens that three
+    claims are granted."""
+
+    def capacity(caller: object, labels: Mapping[str, str]) -> list[Limit]:
+        return [Limit(key=f"org:{org}", max=1, labels={"org": org}) for org in ("A", "B")]
+
+    with ControlPlane(
+        two_states(), database=url, migrate=True, capacity=capacity, **options
+    ) as plane:
+        for n in range(25):
+            plane.start(f"A-{n}", {}, labels={"org": "A"})
+        plane.start("B-1", {}, labels={"org": "B"})
+        grants = [plane.claim(f"s{n}", ["work"]) for n in range(3)]
+    return [None if grant is None else grant.token for grant in grants]
+
+
+def test_a_task_behind_twenty_held_back_ones_is_still_granted() -> None:
+    assert starved_claims("sqlite://") == ["A-0", "B-1", None]

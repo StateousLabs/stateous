@@ -1259,47 +1259,63 @@ class Transaction:
         With `limits`: the capacity locks come first, in sorted order, before any token
         lock; then a task is taken only if every limit that matches it stays at or
         below its `max`. A task held back by a limit is skipped, and the next one in
-        claim order is tried. `scope_keys` are the plane's, for the lock names."""
+        claim order is tried, past the first `CANDIDATES`, until one is granted or none is
+        left. `scope_keys` are the plane's, for the lock names."""
         for name in sorted({capacity_lock_name(limit, scope_keys) for limit in limits}):
             self.capacity_lock(name)
-        candidates = self._session.execute(
-            select(tables.Task.id, tables.Task.token)
-            .join(tables.Token, tables.Token.token == tables.Task.token)
-            .where(
-                tables.Token.status == "active",  # a paused token's task waits
-                *with_labels(labels),
-                or_(
-                    and_(tables.Task.kind == "state", _served(states), _claimable_by(holder)),
-                    and_(
-                        tables.Task.kind == "collect",
-                        tables.Task.status == "queued",
-                        _served_events(states),
+        rank = case((tables.Task.status == "reserved", 0), else_=1)
+        after: tuple[int, int] | None = None  # (rank, id) of the last candidate seen
+        while True:
+            query = (
+                select(tables.Task.id, tables.Task.token, rank)
+                .join(tables.Token, tables.Token.token == tables.Task.token)
+                .where(
+                    tables.Token.status == "active",  # a paused token's task waits
+                    *with_labels(labels),
+                    or_(
+                        and_(tables.Task.kind == "state", _served(states), _claimable_by(holder)),
+                        and_(
+                            tables.Task.kind == "collect",
+                            tables.Task.status == "queued",
+                            _served_events(states),
+                        ),
                     ),
-                ),
+                )
+                .order_by(rank, tables.Task.id)
+                .limit(CANDIDATES)
             )
-            .order_by(case((tables.Task.status == "reserved", 0), else_=1), tables.Task.id)
-            .limit(CANDIDATES)
-        ).all()
-        for task_id, token in candidates:
-            if not self.lock_token(token, wait=False):
-                continue  # its token is busy; the task is there next time
-            if (found := self._reread(task_id, token, holder)) is None:
-                continue  # it changed after the first read
-            task, row = found
-            name = claim_name(row, task)
-            if any(
-                not counted(limit, task, holder) and self.count_limit(limit, holder) + 1 > limit.max
-                for limit in limits
-                if limit.matches(name, row.labels)
-            ):
-                continue  # held back by a limit: try the next one
-            reserved = task.status == "reserved"
-            task.status, task.claimed_by = "claimed", supervisor
-            task.holder, task.claimed_at = holder, self.now
-            task.reserved_for = None
-            task.attempt += 1
-            return task, reserved
-        return None
+            if after is not None:
+                query = query.where(
+                    or_(
+                        rank > after[0],
+                        and_(rank == after[0], tables.Task.id > after[1]),
+                    )
+                )
+            candidates = self._session.execute(query).all()
+            for task_id, token, _ in candidates:
+                if not self.lock_token(token, wait=False):
+                    continue  # its token is busy; the task is there next time
+                if (found := self._reread(task_id, token, holder)) is None:
+                    continue  # it changed after the first read
+                task, row = found
+                name = claim_name(row, task)
+                if any(
+                    not counted(limit, task, holder)
+                    and self.count_limit(limit, holder) + 1 > limit.max
+                    for limit in limits
+                    if limit.matches(name, row.labels)
+                ):
+                    continue  # held back by a limit: try the next one
+                reserved = task.status == "reserved"
+                task.status, task.claimed_by = "claimed", supervisor
+                task.holder, task.claimed_at = holder, self.now
+                task.reserved_for = None
+                task.attempt += 1
+                return task, reserved
+            if len(candidates) < CANDIDATES:
+                return None
+            last = candidates[-1]
+            after = (last[2], last[0])  # the next page: past this one, in claim order
 
     def _reread(
         self, task_id: int, token: str, holder: str
