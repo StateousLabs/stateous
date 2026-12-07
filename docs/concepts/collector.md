@@ -108,3 +108,4 @@ The supervisor reports `done` with the context change. A handler that returns an
 - [Pause, resume and cancel](pause-resume-cancel.md): what a paused token holds.
 - [The HTTP API](../reference/http.md): the grant and the outcome `done`.
 - [Example: render-farm](../examples/render-farm.md): a collector for `holder_quiet`, with a note and a reminder.
+- [Example: expense-approval](../examples/expense-approval.md): a collector for `comment_added`, so a comment does not move the claim.

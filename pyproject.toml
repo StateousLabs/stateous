@@ -104,6 +104,7 @@ packages = ["src/stateous"]
 "docs/how-to/run-replicas.md" = "stateous/skill/references/how-to/run-replicas.md"
 "docs/examples/deploys.md" = "stateous/skill/references/examples/deploys.md"
 "docs/examples/render-farm.md" = "stateous/skill/references/examples/render-farm.md"
+"docs/examples/expense-approval.md" = "stateous/skill/references/examples/expense-approval.md"
 "docs/inside/words.md" = "stateous/skill/references/inside/words.md"
 "docs/inside/event-graph.md" = "stateous/skill/references/inside/event-graph.md"
 "docs/inside/workflows.md" = "stateous/skill/references/inside/workflows.md"
@@ -169,6 +170,8 @@ executionEnvironments = [
     { root = "examples/deploys-supervisor" },
     { root = "examples/render-farm" },
     { root = "examples/render-farm-supervisor" },
+    { root = "examples/expense-approval" },
+    { root = "examples/expense-approval-supervisor" },
 ]
 
 # CI measures coverage in the Postgres job, which runs every test. The end-to-end tests

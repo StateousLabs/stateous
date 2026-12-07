@@ -7,7 +7,7 @@ import re
 
 from .pages import ROOT, page
 
-EXAMPLE_FILE = re.compile(r"\A# ((?:deploys|render-farm)[\w-]*/\w+\.py)\b")
+EXAMPLE_FILE = re.compile(r"\A# ((?:deploys|render-farm|expense-approval)[\w-]*/\w+\.py)\b")
 PYTHON = re.compile(r"```python\n(.*?)```", re.DOTALL)
 
 
@@ -85,12 +85,51 @@ def test_the_render_farm_page_names_what_the_example_shows() -> None:
         assert fact in text, fact
 
 
+def test_the_expense_approval_page_shows_the_example_files_as_they_are() -> None:
+    shown: set[str] = set()
+    for block in PYTHON.findall(page("examples/expense-approval.md")):
+        found = EXAMPLE_FILE.match(block)
+        if found is not None:
+            example = ROOT / "examples" / found.group(1)
+            assert block == example.read_text(encoding="utf-8"), found.group(1)
+            shown.add(found.group(1))
+    assert shown == {
+        "expense-approval/schemas.py",
+        "expense-approval/flow.py",
+        "expense-approval/app.py",
+        "expense-approval-supervisor/manager_review.py",
+        "expense-approval-supervisor/work.py",
+        "expense-approval-supervisor/collect_comment_added.py",
+    }
+
+
+def test_the_expense_approval_page_names_what_the_example_shows() -> None:
+    text = page("examples/expense-approval.md")
+    for fact in (
+        "collect=True",
+        "count('rejected') < 3",
+        'reset_counts(["rejected"])',
+        'target.event == "paid"',
+        "return None",
+        'timeout="7d"',
+        "ctx.schedule",
+        "pause",
+        "purge",
+        "stateous serve build/expense-approval.json",
+        "in-process test",
+        "no authorizer",
+    ):
+        assert fact in text, fact
+
+
 CURL_BODY = re.compile(r"-d (?:'(?P<single>\{[^']*)'|\"(?P<double>\{(?:[^\"\\]|\\.)*)\")")
 DOCUMENTS = (
     "docs/examples/deploys.md",
     "docs/examples/render-farm.md",
     "examples/deploys/README.md",
     "examples/render-farm/README.md",
+    "docs/examples/expense-approval.md",
+    "examples/expense-approval/README.md",
 )
 
 
@@ -111,4 +150,6 @@ def test_every_curl_body_in_the_example_docs_is_valid_json() -> None:
             except ValueError as error:
                 raise AssertionError(f"{name}: not JSON: {body}") from error
             bodies += 1
-    assert bodies >= 8  # the render-farm page and README start 3 jobs and release 1, each
+    # the render-farm page and README start 3 jobs and release 1, each; the expense-approval
+    # page and README add a comment, each
+    assert bodies >= 10

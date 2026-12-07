@@ -48,6 +48,7 @@ PAGES: tuple[str, ...] = (
     "how-to/run-replicas.md",
     "examples/deploys.md",
     "examples/render-farm.md",
+    "examples/expense-approval.md",
     "inside/words.md",
     "inside/event-graph.md",
     "inside/workflows.md",

@@ -192,4 +192,5 @@ error: the control plane at http://127.0.0.1:8080 refused (404): there is no tok
 - [Timers and timeouts](timers.md): timers get the paused time back.
 - [The event collector](collector.md): an event collected while paused.
 - [Reliability](reliability.md): pause and resume among the other mechanisms.
+- [Example: expense-approval](../examples/expense-approval.md): a paused claim holds its approval, and a paid claim is purged.
 - [Steer tokens](../how-to/steer-tokens.md): the commands and the client.

@@ -117,3 +117,4 @@ Change the second guard to `ctx['amount'] <= 100`, or make it the fallback.
 - [Timers and timeouts](timers.md): guards on the events `timeout` and `error`.
 - [Write a workflow](../how-to/write-a-workflow.md): compile errors for guards that overlap.
 - [Example: deploys](../examples/deploys.md): a count guard, and a reset after a fix.
+- [Example: expense-approval](../examples/expense-approval.md): a reset of the rejection count when a claim is resubmitted.

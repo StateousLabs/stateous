@@ -117,6 +117,7 @@ nav:
   - Examples:
       - Deploys: examples/deploys.md
       - Render farm: examples/render-farm.md
+      - Expense approval: examples/expense-approval.md
   - How Stateous works inside:
       - The words inside: inside/words.md
       - The event graph: inside/event-graph.md
