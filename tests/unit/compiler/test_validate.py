@@ -493,6 +493,29 @@ def test_a_state_with_same_holder_of_needs_a_holder_lost_transition() -> None:
     assert "state 'review': add a transition on 'holder_lost'" in refused(flow)
 
 
+def test_a_holder_lost_with_only_guards_is_refused_and_one_with_no_guard_is_accepted() -> None:
+    flow, work, review_, _ = holder_flow()
+    flow.transition(review_, work, on="holder_lost", when="count('holder_lost') < 3")
+
+    assert (
+        "state 'review': add a transition on 'holder_lost' with no guard; a guard that "
+        "does not hold would leave the token with a holder that is lost"
+    ) in refused(flow)
+
+    flow.transition(review_, work, on="holder_lost", otherwise=True)
+    validate(flow)
+
+
+def test_on_silence_wait_with_only_a_guarded_holder_lost_is_refused() -> None:
+    flow = Workflow("w")
+    work = flow.state("work", on_silence="wait")
+    flow.transition(START, work)
+    flow.transition(work, END, on=flow.event("done"))
+    flow.transition(work, work, on="holder_lost", when="count('holder_lost') < 3")
+
+    assert "state 'work': add a transition on 'holder_lost' with no guard" in refused(flow)
+
+
 @pytest.mark.parametrize("shape", ["self", "two_states"])
 def test_holder_lost_that_can_loop_through_same_holder_of_states_is_refused(shape: str) -> None:
     flow = Workflow("w")

@@ -12,7 +12,7 @@ import json
 from typing import Any, cast
 
 from stateous.model.durations import duration_problem
-from stateous.model.holder_loops import holder_lost_loops
+from stateous.model.holder_loops import holder_lost_fallbacks, holder_lost_loops
 from stateous.model.lock_keys import parse_key
 from stateous.model.workflow import COLLECTABLE, SILENCES
 
@@ -222,23 +222,35 @@ def _refuse_bad_same_holder_of(
 
 
 def _refuse_holder_lost_loops(body: dict[str, Any]) -> None:
-    """The compiler's loop rule, for a hand-written file: `holder_lost` transitions must
-    not loop through states with `same_holder_of`."""
+    """The compiler's `holder_lost` rules, for a hand-written file: a state with
+    `same_holder_of` or `on_silence="wait"` takes `holder_lost` with a transition that
+    has no guard, and `holder_lost` transitions must not loop through states with
+    `same_holder_of`."""
     states: Any = body.get("states")
     transitions: Any = body.get("transitions", [])
     if not isinstance(states, dict) or not isinstance(transitions, list):
         return
-    order = [
+    options = {
+        name: cast("dict[str, Any]", found)
+        for name, found in cast("dict[str, Any]", states).items()
+        if isinstance(found, dict)
+    }
+    order = [name for name, found in options.items() if "same_holder_of" in found]
+    needing = [
         name
-        for name, options in cast("dict[str, Any]", states).items()
-        if isinstance(options, dict) and "same_holder_of" in cast("dict[str, Any]", options)
+        for name, found in options.items()
+        if "same_holder_of" in found or found.get("on_silence") == "wait"
     ]
     edges: list[tuple[str, str]] = []
+    guarded: list[tuple[str, bool]] = []
     for edge in cast("list[Any]", transitions):
         if isinstance(edge, dict):
             found = cast("dict[str, Any]", edge)
             if found.get("on") == "holder_lost":
                 edges.append((str(found.get("from")), str(found.get("to"))))
+                guarded.append((str(found.get("from")), "when" in found))
+    for name, todo in holder_lost_fallbacks(needing, guarded):
+        raise GraphFileError(f"the graph file's state {name!r}: {todo}")
     for problem in holder_lost_loops(order, edges):
         raise GraphFileError(problem)
 

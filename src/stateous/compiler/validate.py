@@ -14,7 +14,7 @@ from collections.abc import Iterable, Iterator
 from pydantic import BaseModel, PydanticUserError
 
 from stateous.compiler.exclusive import Where, check
-from stateous.model.holder_loops import holder_lost_loops
+from stateous.model.holder_loops import holder_lost_fallbacks, holder_lost_loops
 from stateous.model.lock_keys import parse_key
 from stateous.model.workflow import (
     END,
@@ -254,8 +254,10 @@ def _counted_events(flow: Workflow) -> Iterable[str]:
 
 def _holder_rules(flow: Workflow) -> Iterable[str]:
     """The checks of `same_holder_of`: every path from START passes the named state, the
-    state can take `holder_lost`, and no `holder_lost` loop runs only through states
-    with `same_holder_of`. A state with `on_silence="wait"` can take `holder_lost` too."""
+    state can take `holder_lost` with a transition that has no guard, and no
+    `holder_lost` loop runs only through states with `same_holder_of`. A state with
+    `on_silence="wait"` needs that transition too."""
+    needing: list[str] = []
     for state in flow.states.values():
         if state.same_holder_of is not None:
             named = flow.states[state.same_holder_of]
@@ -267,8 +269,14 @@ def _holder_rules(flow: Workflow) -> Iterable[str]:
                 )
         elif state.on_silence != "wait":
             continue
-        if not _takes(flow, state, HOLDER_LOST):
-            yield f"state {state.name!r}: add a transition on {HOLDER_LOST!r}"
+        needing.append(state.name)
+    edges = [
+        (edge.source.name, edge.when is not None)
+        for edge in flow.transitions
+        if edge.event.name == HOLDER_LOST
+    ]
+    for name, todo in holder_lost_fallbacks(needing, edges):
+        yield f"state {name!r}: {todo}"
     yield from _holder_lost_loops(flow)
 
 

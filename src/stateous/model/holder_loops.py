@@ -1,4 +1,4 @@
-"""The `holder_lost` loop rule, shared by the compiler and the graph file's loader."""
+"""The `holder_lost` rules, shared by the compiler and the graph file's loader."""
 
 from __future__ import annotations
 
@@ -24,6 +24,30 @@ def holder_lost_loops(order: list[str], edges: Iterable[tuple[str, str]]) -> Ite
             yield (
                 f"state {first!r}: its holder_lost transitions can loop back through "
                 f"same_holder_of states: {' -> '.join(cycle)}"
+            )
+
+
+def holder_lost_fallbacks(
+    needing: Iterable[str], edges: Iterable[tuple[str, bool]]
+) -> Iterator[tuple[str, str]]:
+    """Each state in `needing` (one with `same_holder_of` or `on_silence="wait"`) needs
+    a `holder_lost` transition with no guard: a released holder always moves the token,
+    and a guard that does not hold would drop the event. `edges` holds the
+    `holder_lost` transitions as (source, guarded). Yields (state, what to do)."""
+    sources: dict[str, list[bool]] = {}
+    for source, guarded in edges:
+        sources.setdefault(source, []).append(guarded)
+    for name in needing:
+        found = sources.get(name, [])
+        if not found:
+            yield name, "add a transition on 'holder_lost'"
+        elif all(found):
+            yield (
+                name,
+                (
+                    "add a transition on 'holder_lost' with no guard; a guard that does not "
+                    "hold would leave the token with a holder that is lost"
+                ),
             )
 
 

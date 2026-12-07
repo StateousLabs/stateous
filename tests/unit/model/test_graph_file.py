@@ -279,7 +279,7 @@ def test_a_graph_file_with_a_valid_same_holder_of_loads() -> None:
         "workflow": "w",
         "states": {"work": {"emits": []}, "review": {"emits": [], "same_holder_of": "work"}},
         "events": {},
-        "transitions": [],
+        "transitions": [{"from": "review", "to": "work", "on": "holder_lost"}],
         "schemas": {},
     }
 
@@ -298,8 +298,44 @@ def test_a_graph_file_whose_on_silence_is_not_retry_or_wait_is_refused(value: ob
 def test_a_graph_file_with_on_silence_wait_loads() -> None:
     document = parallel_document()
     document["states"]["late"] = {"emits": [], "on_silence": "wait"}
+    document["transitions"].append({"from": "late", "to": "late", "on": "holder_lost"})
 
     assert load_graph(json.dumps(document)) == document
+
+
+def holder_document(*edges: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "stateous": 1,
+        "workflow": "w",
+        "states": {
+            "work": {"emits": ["done"]},
+            "review": {"emits": ["done"], "same_holder_of": "work"},
+        },
+        "events": {"done": {}},
+        "transitions": [
+            {"from": "__start__", "to": "work"},
+            {"from": "work", "to": "review", "on": "done"},
+            *edges,
+        ],
+        "schemas": {},
+    }
+
+
+def test_a_graph_file_whose_holder_lost_is_only_guarded_is_refused() -> None:
+    guarded = {"from": "review", "to": "work", "on": "holder_lost", "when": "count('done') > 1"}
+
+    with pytest.raises(
+        GraphFileError, match="state 'review': add a transition on 'holder_lost' with no guard"
+    ):
+        load_graph(json.dumps(holder_document(guarded)))
+
+    fallback = {"from": "review", "to": "work", "on": "holder_lost", "otherwise": True}
+    load_graph(json.dumps(holder_document(guarded, fallback)))
+
+
+def test_a_graph_file_with_no_holder_lost_on_a_same_holder_of_state_is_refused() -> None:
+    with pytest.raises(GraphFileError, match="state 'review': add a transition on 'holder_lost'"):
+        load_graph(json.dumps(holder_document()))
 
 
 def test_a_graph_file_with_a_holder_lost_loop_through_same_holder_of_is_refused() -> None:
