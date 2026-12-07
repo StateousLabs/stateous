@@ -253,7 +253,9 @@ def write_serve_app(tmp_path: Path, routes: str) -> None:
 def start_app(
     tmp_path: Path, port: int, *extra: str, app: str = "app:plane"
 ) -> subprocess.Popen[str]:
-    """`stateous serve --app app:plane` with `tmp_path` as the working directory."""
+    """`stateous serve --app app:plane` with `tmp_path` as the working directory (on Windows: its
+    own process group, so that CTRL_BREAK_EVENT reaches only it, as in `start_serve`)."""
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
     command = [
         sys.executable, "-m", "stateous", "serve", "--app", app,
         "--listen", f"127.0.0.1:{port}", *extra,
@@ -264,6 +266,7 @@ def start_app(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        creationflags=flags,
     )
 
 
